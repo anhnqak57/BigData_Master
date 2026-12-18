@@ -1,0 +1,5 @@
+pyspark==4.3.0
+redis>=5
+# Chỉ dùng cho producer giả lập; 2.0.2 không import được trên Python 3.12.
+kafka-python>=2.0.3
+pytest>=8

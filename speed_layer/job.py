@@ -1,0 +1,202 @@
+"""Job Spark Structured Streaming của speed layer.
+
+Bốn query chạy trong cùng SparkSession, mỗi query có checkpoint riêng:
+- metrics_1m, metrics_5m: chỉ số theo cửa sổ, outputMode update, ghi thẳng Kafka.
+- bars: nến 1 phút đã chốt (append) → phát hiện đột biến, mô hình (tùy chọn) → cảnh báo.
+- whales: lệnh chủ động (gộp các lần khớp) vượt ngưỡng giá trị → cảnh báo cá voi.
+"""
+
+import logging
+from collections import defaultdict
+from itertools import chain
+
+from pyspark.sql import DataFrame
+from pyspark.sql import functions as F
+
+from .alerts import CooldownGate, make_alert
+from .anomaly import RedisBarHistory, bar_stats, spike_alerts
+from .ingest import deduplicate, parse_trades
+from .metrics import to_kafka_records, window_metrics
+from .ml import ModelScorer
+from .sinks import kafka_alert_sink
+
+LOG = logging.getLogger("speed_layer")
+
+_BAR_COLUMNS = ("symbol", "open", "close", "quote_volume", "trade_count", "taker_buy_ratio")
+
+
+class BarsProcessor:
+    """Xử lý một micro-batch nến 1 phút đã chốt (dùng trong foreachBatch).
+
+    Lịch sử nến lấy từ Redis trước nến sớm nhất của batch và chỉ những nến cũ hơn phần
+    lịch sử đó mới bị xóa, nên chạy lại cùng batch (ví dụ khi ghi Kafka lỗi) cho cùng kết quả.
+    """
+
+    def __init__(self, settings, history, gate, scorer, sink):
+        self.settings = settings
+        self.history = history
+        self.gate = gate
+        self.scorer = scorer
+        self.sink = sink
+
+    def __call__(self, batch_df: DataFrame, batch_id: int):
+        # Mỗi cặp chỉ có một nến mỗi phút nên lượng dữ liệu đưa về driver nhỏ.
+        rows = batch_df.select(
+            *_BAR_COLUMNS, F.unix_millis("window_start").alias("window_start_ms")
+        ).collect()
+        by_symbol = defaultdict(list)
+        for row in rows:
+            by_symbol[row.symbol].append(row.asDict())
+
+        alerts, model_rows = [], []
+        for symbol, bars in by_symbol.items():
+            bars.sort(key=lambda bar: bar["window_start_ms"])
+            history = self.history.recent(symbol, bars[0]["window_start_ms"])
+            # Nến cũ nhất mà batch này cần; lần chạy lại batch phải đọc được đúng các nến này.
+            keep_from = None
+            if len(history) >= self.settings.spike_history_bars:
+                keep_from = history[0].window_start_ms
+            for bar in bars:
+                bar_alerts, features = spike_alerts(
+                    bar, history[-self.settings.spike_history_bars:],
+                    self.settings.spike_z_threshold, self.settings.spike_min_history)
+                alerts.extend(bar_alerts)
+                model_rows.append({**features, "symbol": symbol,
+                                   "window_start_ms": bar["window_start_ms"],
+                                   "trade_count": float(bar["trade_count"]),
+                                   "taker_buy_ratio": bar["taker_buy_ratio"]})
+                stats = bar_stats(bar)
+                self.history.add(symbol, stats)
+                history.append(stats)
+            if keep_from is not None:
+                self.history.trim_before(symbol, keep_from)
+
+        if self.scorer is not None:
+            alerts.extend(self.scorer.score(batch_df.sparkSession, model_rows))
+        emitted = self.gate.filter(alerts)
+        self.sink(batch_df.sparkSession, emitted)
+        LOG.info("bars batch %s: %s nến, %s cảnh báo, phát %s", batch_id, len(rows), len(alerts),
+                 len(emitted))
+
+
+def whale_orders(trades: DataFrame, settings) -> DataFrame:
+    """Gộp các lần khớp của cùng một lệnh chủ động và giữ lệnh có giá trị >= ngưỡng.
+
+    Binance tách một lệnh chủ động lớn thành nhiều lần khớp nhỏ (mỗi lần với một lệnh chờ),
+    cùng thời điểm khớp T và cùng bên chủ động. Trade stream không có mã lệnh, nên gộp theo
+    (symbol, trade_time, buyer_is_maker). Đo trên dữ liệu thật: một lệnh bán 141 000 USDT
+    gồm 147 lần khớp, không lần nào quá 30 000 USDT. Hai lệnh khác nhau cùng mili giây,
+    cùng bên sẽ bị gộp làm một; chấp nhận vì hiếm và vẫn phản ánh áp lực mua/bán.
+
+    Trả về cột: symbol, trade_time, buyer_is_maker, first_trade_id, fills, quantity,
+    quote_quantity, first_price, last_price, threshold. Ở luồng streaming, mỗi lệnh được
+    phát một lần khi watermark vượt qua trade_time.
+    """
+    threshold = F.lit(float(settings.whale_default_quote))
+    if settings.whale_thresholds:
+        mapping = F.create_map(*chain.from_iterable(
+            (F.lit(symbol), F.lit(float(value))) for symbol, value in settings.whale_thresholds.items()))
+        threshold = F.coalesce(mapping[F.col("symbol")], threshold)
+    orders = trades.groupBy("symbol", "trade_time", "buyer_is_maker").agg(
+        F.min("trade_id").alias("first_trade_id"),
+        F.count(F.lit(1)).alias("fills"),
+        F.sum("quantity").alias("quantity"),
+        F.sum("quote_quantity").alias("quote_quantity"),
+        F.min_by("price", "trade_id").alias("first_price"),
+        F.max_by("price", "trade_id").alias("last_price"),
+    )
+    return orders.withColumn("threshold", threshold).where(F.col("quote_quantity") >= F.col("threshold"))
+
+
+class WhalesProcessor:
+    """Tạo cảnh báo cá voi từ một micro-batch lệnh lớn do whale_orders sinh ra."""
+
+    def __init__(self, settings, gate, sink):
+        self.settings = settings
+        self.gate = gate
+        self.sink = sink
+
+    def __call__(self, batch_df: DataFrame, batch_id: int):
+        rows = batch_df.select(
+            "symbol", "first_trade_id", "fills", "quantity", "quote_quantity", "first_price",
+            "last_price", "buyer_is_maker", "threshold",
+            F.unix_millis("trade_time").alias("trade_time_ms"),
+        ).collect()
+        alerts = []
+        for row in rows:
+            # Binance: buyer_is_maker = true nghĩa là bên bán khớp chủ động.
+            side = "sell" if row.buyer_is_maker else "buy"
+            vwap = row.quote_quantity / row.quantity
+            alerts.append(make_alert(
+                "WHALE", row.symbol, row.trade_time_ms, row.first_trade_id,
+                "high" if row.quote_quantity >= 5 * row.threshold else "medium", side,
+                {"quote_quantity": row.quote_quantity, "quantity": row.quantity, "fills": row.fills,
+                 "vwap": vwap, "first_price": row.first_price, "last_price": row.last_price,
+                 "threshold": row.threshold},
+                f"{row.symbol}: lệnh {'mua' if side == 'buy' else 'bán'} chủ động "
+                f"{row.quote_quantity:,.0f} quote ({row.fills} lần khớp, giá TB {vwap:,.2f})",
+            ))
+        emitted = self.gate.filter(alerts)
+        self.sink(batch_df.sparkSession, emitted)
+        LOG.info("whales batch %s: %s lệnh lớn, phát %s", batch_id, len(rows), len(emitted))
+
+
+def read_trades(spark, settings) -> DataFrame:
+    """Luồng giao dịch đã chuẩn hóa, gắn watermark và khử trùng lặp từ topic đầu vào."""
+    raw = (
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", settings.kafka_bootstrap)
+        .option("subscribe", settings.input_topic)
+        .option("startingOffsets", settings.starting_offsets)
+        # Không dừng job khi Kafka đã xóa dữ liệu cũ theo retention; Spark ghi cảnh báo vào log.
+        .option("failOnDataLoss", "false")
+        .load()
+    )
+    return deduplicate(parse_trades(raw), settings.watermark_delay)
+
+
+def build_queries(spark, settings, redis_client):
+    """Khởi động bốn streaming query và trả về danh sách query."""
+    checkpoint = settings.checkpoint_dir.rstrip("/")
+    sink = kafka_alert_sink(settings)
+    gate = CooldownGate(redis_client, settings.alert_cooldown_seconds, settings.redis_key_prefix)
+    scorer = ModelScorer.load(spark, settings.ml_model_path, settings.ml_score_threshold)
+    trigger = {"processingTime": settings.trigger_interval}
+    queries = []
+
+    for label, window, slide in (("1m", "1 minute", None), ("5m", "5 minutes", "1 minute")):
+        metrics = window_metrics(read_trades(spark, settings), window, slide, label)
+        queries.append(
+            to_kafka_records(metrics).writeStream.queryName(f"metrics_{label}")
+            .format("kafka")
+            .option("kafka.bootstrap.servers", settings.kafka_bootstrap)
+            .option("topic", settings.metrics_topic)
+            .option("checkpointLocation", f"{checkpoint}/metrics_{label}")
+            .outputMode("update")
+            .trigger(**trigger)
+            .start()
+        )
+
+    bars = window_metrics(read_trades(spark, settings), "1 minute", None, "1m")
+    queries.append(
+        bars.writeStream.queryName("bars")
+        .foreachBatch(BarsProcessor(
+            settings,
+            RedisBarHistory(redis_client, settings.spike_history_bars, settings.redis_key_prefix),
+            gate, scorer, sink))
+        .option("checkpointLocation", f"{checkpoint}/bars")
+        .outputMode("append")
+        .trigger(**trigger)
+        .start()
+    )
+
+    whales = whale_orders(read_trades(spark, settings), settings)
+    queries.append(
+        whales.writeStream.queryName("whales")
+        .foreachBatch(WhalesProcessor(settings, gate, sink))
+        .option("checkpointLocation", f"{checkpoint}/whales")
+        .outputMode("append")
+        .trigger(**trigger)
+        .start()
+    )
+    return queries

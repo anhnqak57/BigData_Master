@@ -1,0 +1,130 @@
+# Speed Layer
+
+Xử lý luồng giao dịch Binance gần thời gian thực bằng Spark Structured Streaming.
+Thiết kế chi tiết: [docs/superpowers/specs/2026-12-18-speed-layer-design.md](../docs/superpowers/specs/2026-12-18-speed-layer-design.md).
+
+```text
+Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
+                        ├─► metrics_1m, metrics_5m ─► Kafka crypto_speed_metrics
+                        ├─► bars (nến 1m đã chốt) ─► z-score + mô hình ─┐
+                        └─► whales (lệnh chủ động lớn) ─────────────────┴─► cooldown Redis ─► Kafka crypto_speed_alerts
+```
+
+## Yêu cầu
+
+- Python 3.11 trở lên, Java 17 (`JAVA_HOME` trỏ tới JDK 17).
+- Kafka có topic `crypto_trades` (do crawl layer ghi), `crypto_speed_metrics`, `crypto_speed_alerts`.
+- Redis.
+- Lần chạy đầu Spark tải connector Kafka từ Maven Central, cần mạng.
+
+```bash
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r speed_layer/requirements.txt
+```
+
+## Chạy
+
+```bash
+export KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+export REDIS_URL=redis://localhost:6379/0
+python -m speed_layer
+```
+
+Đầu vào lấy từ producer WebSocket của crawl layer
+(`python -m crawl_layer.websocket.binance_realtime --streams trade`). Khi chưa có crawl layer,
+dùng producer giả lập (có sẵn một phút đột biến, giao dịch cá voi và bản ghi gửi trùng):
+
+```bash
+python -m speed_layer.tools.synthetic_trades --bootstrap localhost:9092 --minutes 30
+STARTING_OFFSETS=earliest python -m speed_layer
+```
+
+Xem kết quả:
+
+```bash
+kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed_alerts --from-beginning
+```
+
+## Biến môi trường
+
+| Biến | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Địa chỉ Kafka |
+| `SPEED_INPUT_TOPIC` | `crypto_trades` | Topic giao dịch đầu vào |
+| `SPEED_METRICS_TOPIC` | `crypto_speed_metrics` | Topic chỉ số |
+| `SPEED_ALERTS_TOPIC` | `crypto_speed_alerts` | Topic cảnh báo |
+| `STARTING_OFFSETS` | `latest` | `earliest` để xử lý cả dữ liệu cũ; chỉ có tác dụng khi chưa có checkpoint |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis lưu lịch sử nến và cooldown |
+| `REDIS_KEY_PREFIX` | `speed` | Tiền tố khóa Redis; đổi khi xử lý lại từ đầu hoặc khi nhiều người dùng chung Redis |
+| `CHECKPOINT_DIR` | `./checkpoints/speed_layer` | Thư mục checkpoint; xóa đi thì job chạy lại từ `STARTING_OFFSETS` (nhớ đổi `REDIS_KEY_PREFIX`) |
+| `TRIGGER_INTERVAL` | `5 seconds` | Chu kỳ micro-batch |
+| `WATERMARK_DELAY` | `10 seconds` | Độ trễ tối đa chấp nhận của giao dịch đến muộn |
+| `SPIKE_HISTORY_BARS` | `60` | Số nến 1 phút gần nhất dùng làm lịch sử |
+| `SPIKE_MIN_HISTORY` | `20` | Số nến tối thiểu trước khi bắt đầu phát hiện đột biến |
+| `SPIKE_Z_THRESHOLD` | `3.0` | Ngưỡng z-score cho đột biến giá/khối lượng |
+| `WHALE_DEFAULT_QUOTE` | `500000` | Ngưỡng giá trị một lệnh chủ động để coi là cá voi (đơn vị đồng định giá, ví dụ USDT) |
+| `WHALE_THRESHOLDS` | `{}` | Ngưỡng riêng theo cặp, JSON, ví dụ `{"BTCUSDT": 1000000}` |
+| `ALERT_COOLDOWN_SECONDS` | `300` | Khoảng tối thiểu giữa hai cảnh báo cùng loại, cùng cặp (theo thời gian sự kiện) |
+| `ML_MODEL_PATH` | trống | Đường dẫn `PipelineModel` của batch layer; trống thì không chấm điểm |
+| `ML_SCORE_THRESHOLD` | `0.8` | Ngưỡng xác suất cho cảnh báo `ML_PUMP_DUMP` |
+| `SPARK_SHUFFLE_PARTITIONS` | `4` | Số partition state; đổi sau khi đã chạy thì phải xóa checkpoint |
+
+## Đầu ra
+
+`crypto_speed_metrics`, key là symbol. Ở chế độ update, một cửa sổ được ghi nhiều lần
+khi có giao dịch mới; serving layer upsert theo `id`.
+
+```json
+{"id":"BTCUSDT|1m|1797387180000","symbol":"BTCUSDT","window":"1m",
+ "window_start":"2026-12-16T02:13:00.000Z","window_end":"2026-12-16T02:14:00.000Z",
+ "open":44500.1,"high":44520.0,"low":44490.3,"close":44510.7,"base_volume":12.3,
+ "quote_volume":547000.5,"trade_count":812,"vwap":44471.6,"taker_buy_base_volume":6.1,
+ "taker_buy_ratio":0.496,"computed_at":"2026-12-16T02:13:41.512Z"}
+```
+
+`crypto_speed_alerts`, key là symbol. `alert_type` là `WHALE`, `VOLUME_SPIKE`, `PRICE_SPIKE`
+hoặc `ML_PUMP_DUMP`. `alert_id` cố định cho cùng một sự kiện: Spark chạy lại batch có thể
+ghi lại cảnh báo, serving layer upsert theo `alert_id` để không bị trùng.
+
+```json
+{"alert_id":"VOLUME_SPIKE|BTCUSDT|1797387180000","alert_type":"VOLUME_SPIKE",
+ "symbol":"BTCUSDT","event_time":"2026-12-16T02:13:00.000+00:00","event_time_ms":1797387180000,
+ "severity":"high","direction":null,
+ "metrics":{"volume_z":6.2,"return_z":0.4,"return_pct":0.03,"log_quote_volume":15.1,
+            "open":44500.1,"close":44513.2,"quote_volume":3650000.0,"history_bars":60},
+ "message":"BTCUSDT: khối lượng nến 1 phút cao bất thường (z = 6.2), 3,650,000 quote",
+ "detected_at":"2026-12-16T02:14:12.301+00:00"}
+```
+
+Cảnh báo `WHALE` xét theo **lệnh chủ động**, không theo từng lần khớp: Binance tách một lệnh lớn
+thành nhiều lần khớp cùng mili giây, nên speed layer gộp các lần khớp cùng `(symbol, T, m)`.
+`metrics` có `quote_quantity`, `quantity`, `fills` (số lần khớp), `vwap`, `first_price`,
+`last_price`, `threshold`. Cảnh báo cá voi phát sau khoảng `WATERMARK_DELAY`.
+
+## Mô hình MLlib (tùy chọn)
+
+Batch layer huấn luyện `PipelineModel` nhận các cột double `return_pct`, `log_quote_volume`,
+`volume_z`, `return_z`, `trade_count`, `taker_buy_ratio` và sinh cột `probability`
+(phần tử thứ 2 là xác suất thao túng). Đặt `ML_MODEL_PATH` tới thư mục mô hình để bật.
+
+## Kiểm thử
+
+```bash
+pytest tests/speed_layer -v
+```
+
+Test cần `redis-server` trong `PATH` (tự khởi động trên cổng ngẫu nhiên) và Java 17.
+`test_streaming.py` chạy các query trên luồng streaming thật với nguồn file thay cho Kafka.
+
+## Giới hạn
+
+- Cảnh báo đột biến có độ trễ khoảng 1 phút cộng `WATERMARK_DELAY`, vì chỉ xét nến đã chốt.
+- Ngưỡng cá voi và z-score mặc định chưa được tinh chỉnh trên dữ liệu dài ngày. Trong khoảng
+  10 phút chạy thử với dữ liệu thật, lệnh chủ động lớn nhất khoảng 141 000 USDT.
+- Giao dịch đến muộn hơn `WATERMARK_DELAY` bị bỏ qua trong chỉ số và cảnh báo.
+- Bản ghi lỗi bị loại mà không đếm: JSON hỏng, thiếu trường, giá/khối lượng không dương hoặc
+  `NaN`/`Infinity`, thời điểm khớp ngoài 2017–2100 hoặc đi trước timestamp Kafka hơn 5 phút.
+- Khi xóa checkpoint để xử lý lại, trạng thái Redis cũ (lịch sử nến, cooldown) vẫn còn; dùng
+  `REDIS_KEY_PREFIX` mới để kết quả không bị ảnh hưởng.
+- Cảnh báo được ghi ít nhất một lần (at-least-once); tránh trùng dựa vào `alert_id`.
+- Chưa có luồng tin tức; định dạng cần có ghi trong tài liệu thiết kế.

@@ -1,0 +1,76 @@
+"""Cấu hình speed layer, đọc từ biến môi trường."""
+
+import json
+import os
+from dataclasses import dataclass, field
+
+
+def _env(name, default):
+    value = os.getenv(name)
+    return default if value is None or value.strip() == "" else value.strip()
+
+
+@dataclass(frozen=True)
+class Settings:
+    kafka_bootstrap: str = "localhost:9092"
+    input_topic: str = "crypto_trades"
+    metrics_topic: str = "crypto_speed_metrics"
+    alerts_topic: str = "crypto_speed_alerts"
+    # earliest dùng khi muốn xử lý lại dữ liệu cũ trong Kafka; chỉ áp dụng khi chưa có checkpoint.
+    starting_offsets: str = "latest"
+    redis_url: str = "redis://localhost:6379/0"
+    # Lịch sử nến và cooldown trong Redis gắn với checkpoint: xử lý lại từ đầu (checkpoint mới)
+    # hoặc nhiều người dùng chung Redis thì dùng tiền tố khác để trạng thái cũ không ảnh hưởng.
+    redis_key_prefix: str = "speed"
+    checkpoint_dir: str = "./checkpoints/speed_layer"
+    trigger_interval: str = "5 seconds"
+    watermark_delay: str = "10 seconds"
+    spike_history_bars: int = 60
+    spike_min_history: int = 20
+    spike_z_threshold: float = 3.0
+    whale_default_quote: float = 500_000.0
+    whale_thresholds: dict = field(default_factory=dict)
+    alert_cooldown_seconds: int = 300
+    ml_model_path: str | None = None
+    ml_score_threshold: float = 0.8
+
+    @classmethod
+    def from_env(cls):
+        """Tạo cấu hình từ biến môi trường; biến không đặt thì dùng giá trị mặc định.
+
+        WHALE_THRESHOLDS là JSON dạng {"BTCUSDT": 1000000}, đơn vị là đồng định giá (USDT).
+        Ném ValueError nếu giá trị số hoặc JSON không hợp lệ.
+        """
+        defaults = cls()
+        thresholds_raw = _env("WHALE_THRESHOLDS", "{}")
+        try:
+            thresholds = {
+                str(symbol).upper(): float(value)
+                for symbol, value in json.loads(thresholds_raw).items()
+            }
+        except (ValueError, AttributeError) as error:
+            raise ValueError(f"WHALE_THRESHOLDS không phải JSON object hợp lệ: {error}") from error
+
+        settings = cls(
+            kafka_bootstrap=_env("KAFKA_BOOTSTRAP_SERVERS", defaults.kafka_bootstrap),
+            input_topic=_env("SPEED_INPUT_TOPIC", defaults.input_topic),
+            metrics_topic=_env("SPEED_METRICS_TOPIC", defaults.metrics_topic),
+            alerts_topic=_env("SPEED_ALERTS_TOPIC", defaults.alerts_topic),
+            starting_offsets=_env("STARTING_OFFSETS", defaults.starting_offsets),
+            redis_url=_env("REDIS_URL", defaults.redis_url),
+            redis_key_prefix=_env("REDIS_KEY_PREFIX", defaults.redis_key_prefix),
+            checkpoint_dir=_env("CHECKPOINT_DIR", defaults.checkpoint_dir),
+            trigger_interval=_env("TRIGGER_INTERVAL", defaults.trigger_interval),
+            watermark_delay=_env("WATERMARK_DELAY", defaults.watermark_delay),
+            spike_history_bars=int(_env("SPIKE_HISTORY_BARS", defaults.spike_history_bars)),
+            spike_min_history=int(_env("SPIKE_MIN_HISTORY", defaults.spike_min_history)),
+            spike_z_threshold=float(_env("SPIKE_Z_THRESHOLD", defaults.spike_z_threshold)),
+            whale_default_quote=float(_env("WHALE_DEFAULT_QUOTE", defaults.whale_default_quote)),
+            whale_thresholds=thresholds,
+            alert_cooldown_seconds=int(_env("ALERT_COOLDOWN_SECONDS", defaults.alert_cooldown_seconds)),
+            ml_model_path=_env("ML_MODEL_PATH", None),
+            ml_score_threshold=float(_env("ML_SCORE_THRESHOLD", defaults.ml_score_threshold)),
+        )
+        if settings.spike_min_history < 2 or settings.spike_history_bars < settings.spike_min_history:
+            raise ValueError("Cần 2 <= SPIKE_MIN_HISTORY <= SPIKE_HISTORY_BARS")
+        return settings
