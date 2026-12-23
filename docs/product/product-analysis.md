@@ -11,13 +11,14 @@ speed layer trên nhánh `feat/speed-layer` (chưa merge). Batch layer chưa có
 | --- | --- | --- |
 | D1 | Người dùng | Phục vụ cả trader và nhà phân tích. Thứ tự làm theo mục 9 |
 | D2 | Cặp theo dõi | Top 10–20 cặp USDT theo khối lượng trên Binance Spot |
-| D3 | Giao diện | **Web tự viết**, không dùng Grafana/Kibana. Lý do: cần chỉ báo kỹ thuật, công cụ vẽ (vùng, đường) và tương tác như trên sàn, chịu tải nhiều người dùng |
+| D3 | Giao diện cho người dùng cuối | **Web tự viết**, không dùng Grafana/Kibana làm giao diện sản phẩm. Lý do: cần chỉ báo kỹ thuật, công cụ vẽ (vùng, đường) và tương tác như trên sàn, chịu tải nhiều người dùng |
 | D4 | Định nghĩa đột biến | Quy tắc mặc định (z-score) + **hướng Mua/Bán** + **kiểu Đám đông/Lệnh lớn** + **người dùng tự định nghĩa quy tắc** |
 | D5 | Spark MLlib | Trong phạm vi, 4 bài toán: phát hiện bất thường (Isolation Forest hoặc Random Forest), phân loại tăng/giảm (GBT), phân cụm coin theo biến động (K-Means), dự báo bằng hồi quy |
 | D6 | Tải | Khoảng 100 người dùng xem cùng lúc |
 | D7 | Đăng nhập | Tài khoản đơn giản (tên đăng nhập, mật khẩu); quy tắc và bản vẽ lưu trên server |
 | D8 | Dự báo hồi quy (M4a, M4b) | Dự báo **cả khối lượng và giá** |
 | D9 | Khung GBT (M2) | Dự đoán giá tăng hay giảm sau **15 phút** |
+| D10 | Grafana nội bộ | Nhóm dùng Grafana để giám sát hệ thống (observability, mục 7.4). Không phải giao diện cho người dùng cuối |
 
 Còn một mục phải chốt: mục 10.
 
@@ -248,6 +249,27 @@ Cần bổ sung:
 - Thư viện biểu đồ: cần nến, chỉ báo và công cụ vẽ có sẵn. Hai ứng viên mã nguồn mở:
   KLineChart (có sẵn chỉ báo và công cụ vẽ) và TradingView Lightweight Charts (nhẹ, nhưng công cụ vẽ
   phải thêm bằng plugin). Nhóm kỹ thuật chọn sau khi làm thử.
+
+### 7.4. Grafana nội bộ: giám sát hệ thống (observability)
+
+Người dùng là thành viên nhóm. Mục đích là biết pipeline có chạy đúng không và hỏng ở khâu nào.
+Grafana không dùng để trình bày dữ liệu thị trường; đó là việc của web.
+
+| Thành phần | Cần theo dõi | Dấu hiệu có vấn đề |
+| --- | --- | --- |
+| Crawl | Số bản ghi mỗi phút theo cặp, số lỗi, số lần bị Binance giới hạn (HTTP 429), số lần mất kết nối WebSocket | Một cặp ngừng có dữ liệu |
+| Kafka | Số tin mỗi giây theo topic, độ trễ của consumer (lag) | Lag tăng liên tục |
+| Speed | Thời gian xử lý mỗi micro-batch so với chu kỳ 5 giây, số dòng vào mỗi giây, độ trễ từ lúc nến đóng tới lúc có cảnh báo | Micro-batch chạy lâu hơn chu kỳ |
+| Batch | Lần chạy gần nhất thành công hay thất bại, thời lượng, số dòng ghi ra, ngày huấn luyện từng mô hình | Job thất bại, mô hình quá cũ |
+| Redis, serving DB | Bộ nhớ, dung lượng, độ trễ truy vấn | Gần đầy, truy vấn chậm dần |
+| Backend web | Số kết nối WebSocket, số yêu cầu mỗi giây, độ trễ, tỷ lệ lỗi, thời gian đánh giá quy tắc người dùng | Gần mức 100 kết nối (D6), tỷ lệ lỗi tăng |
+| Đầu ra | Tuổi của nến mới nhất theo cặp, số cảnh báo mỗi giờ theo loại | Cảnh báo tăng vọt, hoặc bằng 0 kéo dài |
+
+Các bảng này cũng là cách đo yêu cầu ở mục 8 (cảnh báo không quá 1 phút sau khi nến đóng,
+chịu 100 người dùng).
+
+Nguồn số liệu do nhóm kỹ thuật chọn. Đề xuất: mỗi thành phần xuất số liệu vận hành cho Prometheus,
+Grafana đọc Prometheus. Grafana không đọc serving DB nên không ràng buộc Q1 (mục 10).
 
 ## 8. Yêu cầu phi chức năng (đề xuất, cần chốt)
 
