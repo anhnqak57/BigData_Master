@@ -19,6 +19,7 @@ speed layer trên nhánh `feat/speed-layer` (chưa merge). Batch layer chưa có
 | D8 | Dự báo hồi quy (M4a, M4b) | Dự báo **cả khối lượng và giá** |
 | D9 | Khung GBT (M2) | Dự đoán giá tăng hay giảm sau **15 phút** |
 | D10 | Grafana nội bộ | Nhóm dùng Grafana để giám sát hệ thống (observability, mục 7.4). Không phải giao diện cho người dùng cuối |
+| D11 | Design system | **shadcn/ui** với token riêng cho giao dịch: nền tối, chữ Inter 13px, số dùng JetBrains Mono (Geist Mono thiếu dấu tiếng Việt), bo góc 8, xanh là tăng và đỏ là giảm. Chọn sau khi so sánh bốn màn mẫu với IBM Carbon và Ant Design trên Figma |
 
 Còn một mục phải chốt: mục 10.
 
