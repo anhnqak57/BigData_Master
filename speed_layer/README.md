@@ -34,7 +34,9 @@ python -m speed_layer
 
 Đầu vào lấy từ producer WebSocket của crawl layer
 (`python -m crawl_layer.websocket.binance_realtime --streams trade`). Khi chưa có crawl layer,
-dùng producer giả lập (có sẵn một phút đột biến, giao dịch cá voi và bản ghi gửi trùng):
+dùng producer giả lập. Dữ liệu 30 phút có sẵn phút 21 đột biến kiểu đám đông bán
+(`direction=sell`, `kind=crowd`), phút 27 đột biến kiểu lệnh lớn mua (`buy`, `large_orders`),
+giao dịch cá voi và bản ghi gửi trùng:
 
 ```bash
 python -m speed_layer.tools.synthetic_trades --bootstrap localhost:9092 --minutes 30

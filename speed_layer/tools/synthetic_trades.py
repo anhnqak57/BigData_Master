@@ -1,7 +1,8 @@
 """Phát giao dịch giả lập vào Kafka để kiểm thử và demo speed layer.
 
-Message có cùng envelope với crawl layer. Dữ liệu chứa sẵn một phút đột biến
-khối lượng/giá, các giao dịch cá voi và một tỷ lệ bản ghi gửi trùng.
+Message có cùng envelope với crawl layer. Dữ liệu chứa sẵn hai phút đột biến khối lượng
+(một phút lệnh lớn mua, một phút đám đông bán), các giao dịch cá voi và một tỷ lệ bản ghi
+gửi trùng.
 
   python -m speed_layer.tools.synthetic_trades --bootstrap localhost:9092 --minutes 30
 """
@@ -36,10 +37,15 @@ def make_envelope(symbol, trade_id, price, qty, time_ms, buyer_is_maker):
     }
 
 
-def generate(symbols, minutes, trades_per_minute, spike_minute, whale_every, end_ms, seed):
+def generate(symbols, minutes, trades_per_minute, spike_minute, whale_every, end_ms, seed,
+             crowd_minute=None):
     """Sinh danh sách (symbol, envelope) theo thứ tự thời gian, kết thúc ở end_ms.
 
-    Phút spike_minute (tính từ 0) có khối lượng gấp 40 lần và giá tăng 2%.
+    Hai phút kịch bản (tính từ 0), khớp với hướng và kiểu ở đặc tả mục 5.1:
+    - spike_minute: lệnh lớn, mua. Gấp 3 số lệnh, mỗi lệnh gấp 13 khối lượng, toàn bộ mua
+      chủ động, giá tăng 2% → VOLUME_SPIKE direction=buy, kind=large_orders.
+    - crowd_minute: đám đông, bán. Gấp 40 số lệnh cỡ thường, toàn bộ bán chủ động, giá giảm 2%
+      → VOLUME_SPIKE direction=sell, kind=crowd.
     Cứ whale_every giao dịch thì có một giao dịch khối lượng lớn (cá voi).
     """
     rng = random.Random(seed)
@@ -50,20 +56,25 @@ def generate(symbols, minutes, trades_per_minute, spike_minute, whale_every, end
         base_qty = 50_000.0 / price  # khoảng 50 000 quote mỗi giao dịch
         trade_id = 1_000_000
         for minute in range(minutes):
-            spike = minute == spike_minute
-            count = trades_per_minute * (3 if spike else 1)
+            # (hệ số số lệnh, hệ số khối lượng mỗi lệnh, biến động giá cả phút, bên bán chủ động)
+            if minute == spike_minute:
+                count_mult, qty_mult, drift, maker = 3, 13, 0.02, False
+            elif minute == crowd_minute:
+                count_mult, qty_mult, drift, maker = 40, 1, -0.02, True
+            else:
+                count_mult, qty_mult, drift, maker = 1, 1, 0.0, None
+            count = trades_per_minute * count_mult
             offsets = sorted(rng.randrange(MINUTE_MS) for _ in range(count))
-            for i, offset in enumerate(offsets):
+            for offset in offsets:
                 trade_id += 1
-                step = 0.02 / count if spike else 0.0
-                price *= 1 + step + rng.gauss(0, 0.0002)
-                qty = base_qty * rng.uniform(0.2, 1.8) * (13 if spike else 1)
+                price *= 1 + drift / count + rng.gauss(0, 0.0002)
+                qty = base_qty * rng.uniform(0.2, 1.8) * qty_mult
                 if whale_every and trade_id % whale_every == 0:
                     qty = base_qty * 30
                 events.append((start_ms + minute * MINUTE_MS + offset, symbol,
                                make_envelope(symbol, trade_id, price, qty,
                                              start_ms + minute * MINUTE_MS + offset,
-                                             rng.random() < 0.5)))
+                                             rng.random() < 0.5 if maker is None else maker)))
     events.sort(key=lambda item: item[0])
     return [(symbol, envelope) for _, symbol, envelope in events]
 
@@ -75,7 +86,12 @@ def main():
     parser.add_argument("--symbols", nargs="+", default=list(BASE_PRICES))
     parser.add_argument("--minutes", type=int, default=30)
     parser.add_argument("--trades-per-minute", type=int, default=40)
-    parser.add_argument("--spike-minute", type=int, default=25)
+    # Hai phút đột biến phải sau 20 nến lịch sử (SPIKE_MIN_HISTORY) và cách nhau quá 5 phút
+    # (ALERT_COOLDOWN_SECONDS), nếu không cảnh báo thứ hai bị cooldown chặn.
+    parser.add_argument("--spike-minute", type=int, default=27,
+                        help="phút đột biến kiểu lệnh lớn, hướng mua")
+    parser.add_argument("--crowd-minute", type=int, default=21,
+                        help="phút đột biến kiểu đám đông, hướng bán")
     parser.add_argument("--whale-every", type=int, default=300)
     parser.add_argument("--duplicate-rate", type=float, default=0.05,
                         help="tỷ lệ message được gửi thêm một lần (giả lập producer gửi lại)")
@@ -87,7 +103,8 @@ def main():
     from kafka import KafkaProducer
 
     events = generate(args.symbols, args.minutes, args.trades_per_minute, args.spike_minute,
-                      args.whale_every, args.end_ms or int(time.time() * 1000), args.seed)
+                      args.whale_every, args.end_ms or int(time.time() * 1000), args.seed,
+                      args.crowd_minute)
     producer = KafkaProducer(bootstrap_servers=args.bootstrap.split(","), acks="all")
     rng = random.Random(args.seed + 1)
     sent = duplicates = 0
