@@ -181,6 +181,21 @@ Số liệu micro-batch lấy từ `StreamingQueryListener` của Spark; mốc n
 `time()` của Grafana vẫn chạy nên tuổi nến vẫn tăng và cảnh báo vận hành vẫn kêu.
 Khi xử lý lại dữ liệu cũ, độ trễ cảnh báo đo được rất lớn vì sự kiện đã qua lâu; đó là số thật.
 
+Để đo độ trễ thật khi chưa có crawl layer, bơm dữ liệu giả lập theo thời gian thực (mỗi giao
+dịch gửi đúng lúc `event_time` của nó) và rút ngắn lịch sử cần có để demo không mất 30 phút:
+
+```bash
+SPIKE_MIN_HISTORY=3 ALERT_COOLDOWN_SECONDS=60 python -m speed_layer
+python -m speed_layer.tools.synthetic_trades --minutes 8 --crowd-minute 4 --spike-minute 6 --realtime
+curl -s localhost:9108/metrics | grep speed_alert_latency
+```
+
+Đo ngày 2026-12-25 trên máy phát triển với cấu hình trên: `VOLUME_SPIKE` và `PRICE_SPIKE` phát
+sau khi nến đóng 16 giây, `WHALE` phát sau lệnh khớp 20 giây (`WATERMARK_DELAY` 10 giây, chờ
+batch kế tiếp đẩy watermark, `TRIGGER_INTERVAL` 5 giây), mỗi micro-batch dưới 0,5 giây. Lưu ý
+watermark chỉ tiến khi có giao dịch mới: cặp ngừng giao dịch thì nến cuối của nó không chốt cho
+tới khi có giao dịch tiếp theo.
+
 ## Kiểm thử
 
 ```bash

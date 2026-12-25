@@ -103,7 +103,7 @@ class ProgressListener(StreamingQueryListener):
         pass
 
     def onQueryTerminated(self, event):
-        pass
+        pass  # __main__ dừng cả job khi một query dừng, nên Prometheus thấy up == 0; không cần gauge riêng.
 
 
 def start_metrics_server(metrics, port):

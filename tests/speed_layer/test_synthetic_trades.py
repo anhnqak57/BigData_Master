@@ -1,17 +1,27 @@
 import json
 from collections import defaultdict
 
-from speed_layer.tools.synthetic_trades import MINUTE_MS, generate
+from speed_layer.tools.synthetic_trades import MINUTE_MS, generate, realtime_end_ms
 
 END = 1797387180000 + 30 * MINUTE_MS
 
 
 def _by_minute(events):
     minutes = defaultdict(list)
-    for _, envelope in events:
+    for time_ms, _, envelope in events:
         payload = json.loads(envelope["payload_json"])
+        assert payload["T"] == time_ms
         minutes[(payload["T"] - (END - 30 * MINUTE_MS)) // MINUTE_MS].append(payload)
     return minutes
+
+
+def test_realtime_end_starts_at_next_minute_boundary():
+    now_ms = END - 30 * MINUTE_MS + 12_345
+    events = generate(["BTCUSDT"], 3, 5, spike_minute=-1, whale_every=0,
+                      end_ms=realtime_end_ms(now_ms, 3), seed=1)
+    first = events[0][0]
+    # Giao dịch đầu tiên nằm trong phút tròn kế tiếp, không nằm trong quá khứ.
+    assert END - 30 * MINUTE_MS + MINUTE_MS <= first < END - 30 * MINUTE_MS + 2 * MINUTE_MS
 
 
 def test_generate_spike_minutes_match_direction_and_kind_rules():

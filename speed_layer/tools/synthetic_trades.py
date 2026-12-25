@@ -5,6 +5,10 @@ Message có cùng envelope với crawl layer. Dữ liệu chứa sẵn hai phút
 gửi trùng.
 
   python -m speed_layer.tools.synthetic_trades --bootstrap localhost:9092 --minutes 30
+
+Mặc định gửi cả lô ngay, mọi nến đóng cùng lúc nên độ trễ đo được không có nghĩa. Với
+--realtime, mỗi giao dịch gửi đúng lúc event_time của nó (bắt đầu ở phút tròn kế tiếp), đủ
+để đo độ trễ cảnh báo thật qua /metrics.
 """
 
 import argparse
@@ -39,7 +43,7 @@ def make_envelope(symbol, trade_id, price, qty, time_ms, buyer_is_maker):
 
 def generate(symbols, minutes, trades_per_minute, spike_minute, whale_every, end_ms, seed,
              crowd_minute=None):
-    """Sinh danh sách (symbol, envelope) theo thứ tự thời gian, kết thúc ở end_ms.
+    """Sinh danh sách (time_ms, symbol, envelope) theo thứ tự thời gian, kết thúc ở end_ms.
 
     Hai phút kịch bản (tính từ 0), khớp với hướng và kiểu ở đặc tả mục 5.1:
     - spike_minute: lệnh lớn, mua. Gấp 3 số lệnh, mỗi lệnh gấp 13 khối lượng, toàn bộ mua
@@ -76,7 +80,12 @@ def generate(symbols, minutes, trades_per_minute, spike_minute, whale_every, end
                                              start_ms + minute * MINUTE_MS + offset,
                                              rng.random() < 0.5 if maker is None else maker)))
     events.sort(key=lambda item: item[0])
-    return [(symbol, envelope) for _, symbol, envelope in events]
+    return events
+
+
+def realtime_end_ms(now_ms, minutes):
+    """Mốc kết thúc để phút 0 là phút tròn kế tiếp sau now_ms."""
+    return (-(-now_ms // MINUTE_MS) + minutes) * MINUTE_MS
 
 
 def main():
@@ -98,17 +107,24 @@ def main():
     parser.add_argument("--end-ms", type=int, default=None,
                         help="mốc thời gian sự kiện cuối, mặc định là hiện tại")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--realtime", action="store_true",
+                        help="gửi mỗi giao dịch đúng lúc event_time của nó (bỏ qua --end-ms)")
     args = parser.parse_args()
 
     from kafka import KafkaProducer
 
+    now_ms = int(time.time() * 1000)
+    end_ms = realtime_end_ms(now_ms, args.minutes) if args.realtime else args.end_ms or now_ms
     events = generate(args.symbols, args.minutes, args.trades_per_minute, args.spike_minute,
-                      args.whale_every, args.end_ms or int(time.time() * 1000), args.seed,
-                      args.crowd_minute)
+                      args.whale_every, end_ms, args.seed, args.crowd_minute)
     producer = KafkaProducer(bootstrap_servers=args.bootstrap.split(","), acks="all")
     rng = random.Random(args.seed + 1)
     sent = duplicates = 0
-    for symbol, envelope in events:
+    if args.realtime:
+        print(f"Gửi theo thời gian thực {args.minutes} phút, bắt đầu lúc {_iso(events[0][0])}", flush=True)
+    for time_ms, symbol, envelope in events:
+        if args.realtime:
+            time.sleep(max(0.0, time_ms / 1000 - time.time()))
         key = symbol.encode("utf-8")
         value = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
         producer.send(args.topic, key=key, value=value)
