@@ -36,7 +36,9 @@ class Settings:
     whale_default_quote: float = 500_000.0
     whale_thresholds: dict = field(default_factory=dict)
     alert_cooldown_seconds: int = 300
-    ml_model_path: str | None = None
+    # Thư mục mô hình của batch layer ({dir}/{tên}/{phiên bản}/, xem ml.py); trống thì không chấm điểm.
+    ml_model_dir: str | None = None
+    ml_reload_seconds: int = 300
     ml_score_threshold: float = 0.8
 
     @classmethod
@@ -76,7 +78,8 @@ class Settings:
             whale_default_quote=float(_env("WHALE_DEFAULT_QUOTE", defaults.whale_default_quote)),
             whale_thresholds=thresholds,
             alert_cooldown_seconds=int(_env("ALERT_COOLDOWN_SECONDS", defaults.alert_cooldown_seconds)),
-            ml_model_path=_env("ML_MODEL_PATH", None),
+            ml_model_dir=_env("ML_MODEL_DIR", None),
+            ml_reload_seconds=int(_env("ML_RELOAD_SECONDS", defaults.ml_reload_seconds)),
             ml_score_threshold=float(_env("ML_SCORE_THRESHOLD", defaults.ml_score_threshold)),
         )
         if settings.spike_min_history < 2 or settings.spike_history_bars < settings.spike_min_history:

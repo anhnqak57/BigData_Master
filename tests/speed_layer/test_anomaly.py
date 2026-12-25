@@ -42,6 +42,11 @@ def test_features_compare_bar_with_mean_of_history():
     assert features["avg_trade_size_ratio"] == pytest.approx(1.0)
     assert features["history_bars"] == 30
     assert features["log_quote_volume"] == math.log(2000.0)
+    # Đặc trưng cho mô hình: giờ UTC của nến và 5 nến liền trước (lag 1 là nến gần nhất).
+    assert features["hour_of_day"] == 2
+    history = _history(30)
+    assert features["quote_volume_lag_1"] == history[-1].quote_volume
+    assert features["return_pct_lag_5"] == history[-5].return_pct
 
 
 def test_volume_spike_detected():
@@ -112,6 +117,10 @@ def test_no_alert_without_enough_history():
     assert features["history_bars"] == 19
     for name in ("volume_z", "return_z", "volume_ratio", "trade_count_ratio", "avg_trade_size_ratio"):
         assert features[name] is None
+    # Lag chỉ cần đủ nến tương ứng, không cần đủ min_history.
+    assert features["quote_volume_lag_1"] is not None
+    _, fresh = spike_alerts(_bar(2), _history(2), 3.0, 20)
+    assert fresh["quote_volume_lag_2"] is not None and fresh["quote_volume_lag_3"] is None
 
 
 def test_flat_history_is_skipped():

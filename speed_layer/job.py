@@ -19,16 +19,13 @@ from .alerts import CooldownGate, iso_from_ms, make_alert
 from .anomaly import RedisBarHistory, bar_stats, spike_alerts
 from .ingest import deduplicate, parse_trades
 from .metrics import to_kafka_records, window_metrics
-from .ml import ModelScorer
+from .ml import MODEL_FIELDS, ModelScorer
 from .sinks import kafka_json_sink
 
 LOG = logging.getLogger("speed_layer")
 
 _BAR_COLUMNS = ("symbol", "open", "high", "low", "close", "quote_volume", "trade_count",
                 "taker_buy_ratio")
-# Điểm của các mô hình (đặc tả chương 9). Chưa nối mô hình thì để trống, không bịa số.
-_MODEL_FIELDS = ("anomaly_score", "up_prob_15m", "volume_forecast", "volume_vs_forecast",
-                 "price_forecast_15m")
 
 
 class BarsProcessor:
@@ -76,7 +73,8 @@ class BarsProcessor:
                     **bar,
                     "window_start": iso_from_ms(bar["window_start_ms"]),
                     **features,
-                    **{name: None for name in _MODEL_FIELDS},
+                    # Điểm mô hình (chương 9): scorer điền sau; chưa có mô hình thì để trống.
+                    **{name: None for name in MODEL_FIELDS},
                     "computed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                 })
                 stats = bar_stats(bar)
@@ -177,7 +175,8 @@ def build_queries(spark, settings, redis_client):
     sink = kafka_json_sink(settings, settings.alerts_topic)
     bars_sink = kafka_json_sink(settings, settings.bars_topic)
     gate = CooldownGate(redis_client, settings.alert_cooldown_seconds, settings.redis_key_prefix)
-    scorer = ModelScorer.load(spark, settings.ml_model_path, settings.ml_score_threshold)
+    scorer = ModelScorer.load(spark, settings.ml_model_dir, settings.ml_score_threshold,
+                              settings.ml_reload_seconds)
     trigger = {"processingTime": settings.trigger_interval}
     queries = []
 

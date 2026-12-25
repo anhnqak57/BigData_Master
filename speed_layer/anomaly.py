@@ -13,6 +13,8 @@ from .alerts import make_alert
 # Dưới mức này coi như lịch sử không biến động; z-score khi đó vô nghĩa và dễ chia cho 0.
 _MIN_STD = 1e-12
 _RATIO_NAMES = ("volume_z", "return_z", "volume_ratio", "trade_count_ratio", "avg_trade_size_ratio")
+# Số nến liền trước đưa vào bảng chỉ số làm đặc trưng cho mô hình (lag 1 là nến gần nhất).
+LAGS = 5
 
 
 @dataclass(frozen=True)
@@ -69,9 +71,14 @@ def bar_features(bar, history, min_history):
     features = {
         "return_pct": stats.return_pct,
         "log_quote_volume": stats.log_quote_volume,
+        "hour_of_day": stats.window_start_ms // 3_600_000 % 24,
         "history_bars": len(history),
         **{name: None for name in _RATIO_NAMES},
     }
+    for i in range(1, LAGS + 1):
+        previous = history[-i] if len(history) >= i else None
+        features[f"quote_volume_lag_{i}"] = previous and previous.quote_volume
+        features[f"return_pct_lag_{i}"] = previous and previous.return_pct
     if len(history) >= min_history:
         features.update(
             volume_z=_zscore(stats.log_quote_volume, [h.log_quote_volume for h in history]),

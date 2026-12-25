@@ -180,13 +180,21 @@ mili giây và cùng bên sẽ bị gộp; chấp nhận vì hiếm và vẫn ph
   upsert theo `alert_id` nên bản phát lại không thành cảnh báo trùng.
 - Trong một batch, cảnh báo được xử lý theo thứ tự thời gian sự kiện.
 
-### 6.5 Điểm gắn mô hình (bước 5)
+### 6.5 Chấm điểm mô hình (bước 5)
 
-Nếu đặt `ML_MODEL_PATH`, Q2 nạp `PipelineModel` một lần và chấm từng nến đã chốt.
-Mô hình nhận các cột đặc trưng `return_pct`, `log_quote_volume`, `volume_z`, `return_z`,
-`trade_count`, `taker_buy_ratio` và phải sinh cột `probability`. Xác suất lớp 1
-≥ `ML_SCORE_THRESHOLD` (mặc định 0.8) tạo cảnh báo `ML_PUMP_DUMP`. Batch layer chịu trách nhiệm
-huấn luyện mô hình có đúng các cột này.
+Bốn mô hình của đặc tả chương 9 (`m1_anomaly`, `m2_up_15m`, `m4a_volume`, `m4b_price`) do batch
+layer huấn luyện và lưu theo bố cục `{ML_MODEL_DIR}/{tên}/{phiên bản}/` với `model/` (PipelineModel)
+và `meta.json` ghi sau cùng. Hợp đồng đầy đủ (đầu vào, đầu ra, phiên bản) ở README mục
+"Mô hình MLlib" và docstring `speed_layer/ml.py`.
+
+- `ModelRegistry` quét thư mục mỗi `ML_RELOAD_SECONDS`, giữ đúng một phiên bản đang dùng cho mỗi
+  mô hình (luật bất biến 5) và nạp phiên bản lớn nhất có `meta.json`.
+- Với mỗi batch nến đã chốt, `ModelScorer` chấm các nến có đủ đặc trưng (≥ 20 nến lịch sử) bằng
+  một plan Spark nối bốn `transform` và một lần `collect`, rồi điền `anomaly_score`, `up_prob_15m`,
+  `volume_forecast`, `volume_vs_forecast`, `price_forecast_15m`, `price_forecast_15m_rmse` (từ
+  `meta.json`) và `model_versions` vào bản ghi `crypto_speed_bars`.
+- `anomaly_score` ≥ `ML_SCORE_THRESHOLD` (mặc định 0.8) tạo cảnh báo `ML_PUMP_DUMP`.
+- Không có `ML_MODEL_DIR` hoặc thiếu mô hình: trường tương ứng là `null`, không bịa số.
 
 ## 7. Định dạng đầu ra
 
@@ -201,15 +209,17 @@ huấn luyện mô hình có đúng các cột này.
 
 `crypto_speed_bars` (key = symbol), một bản ghi cho mỗi nến 1 phút đã chốt. Các trường mô hình
 (`anomaly_score`, `up_prob_15m`, `volume_forecast`, `volume_vs_forecast`, `price_forecast_15m`)
-là `null` cho tới khi nối mô hình:
+là `null` khi chưa có mô hình tương ứng hoặc nến chưa đủ lịch sử:
 
 ```json
 {"id":"BTCUSDT|1797387180000","symbol":"BTCUSDT","window_start":"...","window_start_ms":1797387180000,
  "open":..,"high":..,"low":..,"close":..,"quote_volume":..,"trade_count":..,"taker_buy_ratio":..,
- "return_pct":..,"log_quote_volume":..,"history_bars":60,
+ "return_pct":..,"log_quote_volume":..,"history_bars":60,"hour_of_day":2,
  "volume_z":..,"return_z":..,"volume_ratio":..,"trade_count_ratio":..,"avg_trade_size_ratio":..,
- "anomaly_score":null,"up_prob_15m":null,"volume_forecast":null,"volume_vs_forecast":null,
- "price_forecast_15m":null,"computed_at":"..."}
+ "quote_volume_lag_1":..,"...":"lag 1..5 của quote_volume và return_pct",
+ "anomaly_score":..,"up_prob_15m":..,"volume_forecast":..,"volume_vs_forecast":..,
+ "price_forecast_15m":..,"price_forecast_15m_rmse":..,"model_versions":{"m1_anomaly":"...", "...":"..."},
+ "computed_at":"..."}
 ```
 
 `crypto_speed_alerts` (key = symbol); `kind` chỉ khác `null` ở `VOLUME_SPIKE`:

@@ -72,8 +72,9 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed
 | `WHALE_DEFAULT_QUOTE` | `500000` | Ngưỡng giá trị một lệnh chủ động để coi là cá voi (đơn vị đồng định giá, ví dụ USDT) |
 | `WHALE_THRESHOLDS` | `{}` | Ngưỡng riêng theo cặp, JSON, ví dụ `{"BTCUSDT": 1000000}` |
 | `ALERT_COOLDOWN_SECONDS` | `300` | Khoảng tối thiểu giữa hai cảnh báo cùng loại, cùng cặp (theo thời gian sự kiện) |
-| `ML_MODEL_PATH` | trống | Đường dẫn `PipelineModel` của batch layer; trống thì không chấm điểm |
-| `ML_SCORE_THRESHOLD` | `0.8` | Ngưỡng xác suất cho cảnh báo `ML_PUMP_DUMP` |
+| `ML_MODEL_DIR` | trống | Thư mục mô hình của batch layer (xem mục Mô hình MLlib); trống thì không chấm điểm |
+| `ML_RELOAD_SECONDS` | `300` | Chu kỳ kiểm tra thư mục mô hình để nạp phiên bản mới |
+| `ML_SCORE_THRESHOLD` | `0.8` | Ngưỡng `anomaly_score` của M1 cho cảnh báo `ML_PUMP_DUMP` |
 | `SPARK_SHUFFLE_PARTITIONS` | `4` | Số partition state; đổi sau khi đã chạy thì phải xóa checkpoint |
 
 ## Đầu ra
@@ -100,8 +101,12 @@ biểu đồ. Các chỉ số so sánh là `null` khi chưa đủ `SPIKE_MIN_HIS
  "quote_volume":3650000.0,"trade_count":812,"taker_buy_ratio":0.72,
  "return_pct":0.03,"log_quote_volume":15.1,"history_bars":60,
  "volume_z":6.2,"return_z":0.4,"volume_ratio":6.7,"trade_count_ratio":1.3,"avg_trade_size_ratio":5.1,
- "anomaly_score":null,"up_prob_15m":null,"volume_forecast":null,"volume_vs_forecast":null,
- "price_forecast_15m":null,"computed_at":"2026-12-16T02:14:12.301+00:00"}
+ "hour_of_day":2,"quote_volume_lag_1":540000.0,"...":"lag 1..5 của quote_volume và return_pct",
+ "anomaly_score":0.91,"up_prob_15m":0.57,"volume_forecast":610000.0,"volume_vs_forecast":5.98,
+ "price_forecast_15m":44530.0,"price_forecast_15m_rmse":31.2,
+ "model_versions":{"m1_anomaly":"2026-12-24T03-00-00","m2_up_15m":"2026-12-24T03-00-00",
+                   "m4a_volume":"2026-12-24T03-00-00","m4b_price":"2026-12-24T03-00-00"},
+ "computed_at":"2026-12-16T02:14:12.301+00:00"}
 ```
 
 `crypto_speed_alerts`, key là symbol. `alert_type` là `WHALE`, `VOLUME_SPIKE`, `PRICE_SPIKE`
@@ -130,9 +135,23 @@ thành nhiều lần khớp cùng mili giây, nên speed layer gộp các lần 
 
 ## Mô hình MLlib (tùy chọn)
 
-Batch layer huấn luyện `PipelineModel` nhận các cột double `return_pct`, `log_quote_volume`,
-`volume_z`, `return_z`, `trade_count`, `taker_buy_ratio` và sinh cột `probability`
-(phần tử thứ 2 là xác suất thao túng). Đặt `ML_MODEL_PATH` tới thư mục mô hình để bật.
+Batch layer huấn luyện, Speed chấm điểm trên mỗi nến đã chốt (đặc tả chương 9). Đặt `ML_MODEL_DIR`
+để bật; thiếu mô hình nào thì trường của mô hình đó là `null`, các phần khác chạy bình thường.
+
+Hợp đồng với batch layer:
+
+| | |
+| --- | --- |
+| Bố cục | `{ML_MODEL_DIR}/{tên}/{phiên bản}/model/` là `PipelineModel` đã `save()`; `{...}/{phiên bản}/meta.json` ghi **sau cùng**, gồm `trained_at` và `metrics` (M4b cần `metrics.rmse` để hiện dải sai số). Speed chỉ nạp phiên bản lớn nhất có `meta.json`, nên không bao giờ nạp mô hình đang ghi dở |
+| Phiên bản | Chuỗi sắp xếp được theo thời gian, ví dụ `2026-12-24T03-00-00` |
+| Tên mô hình | `m1_anomaly` → `anomaly_score`; `m2_up_15m` → `up_prob_15m`; `m4a_volume` → `volume_forecast` (và `volume_vs_forecast = quote_volume / volume_forecast`); `m4b_price` → `price_forecast_15m` |
+| Đầu vào | DataFrame có đủ cột double trong `speed_layer.ml.FEATURE_COLUMNS`: bảng chỉ số của nến, `hour_of_day` (UTC), `quote_volume_lag_1..5`, `return_pct_lag_1..5`. `VectorAssembler` trong pipeline tự chọn cột cần dùng; không được dùng cột ngoài danh sách |
+| Đầu ra | M1, M2: cột `probability` (phần tử thứ 2 là xác suất lớp dương), hoặc trực tiếp cột `anomaly_score` nếu dùng Isolation Forest của thư viện ngoài. M4a, M4b: cột `prediction` |
+| Nạp lại | Mỗi `ML_RELOAD_SECONDS` Speed quét thư mục; có phiên bản mới thì dùng từ batch kế tiếp. Mỗi bản ghi nến ghi `model_versions` đã chấm nó |
+
+M4a dự báo khối lượng của chính nến vừa chốt từ các nến trước (lag) và giờ trong ngày, nên
+`volume_vs_forecast` có ngay khi nến đóng mà không cần giữ trạng thái giữa hai nến.
+Nến chưa đủ 20 nến lịch sử không được chấm (thiếu z-score).
 
 ## Kiểm thử
 
