@@ -83,6 +83,9 @@ def test_streaming_pipeline_end_to_end(spark, redis_client, tmp_path):
     ]
     whale = next(a for a in sink.alerts if a["alert_type"] == "WHALE")
     assert whale["metrics"]["fills"] == 3 and whale["direction"] == "sell"
+    spike = next(a for a in sink.alerts if a["alert_type"] == "VOLUME_SPIKE")
+    # Phút đột biến vẫn 3 lệnh nhưng khối lượng gấp ~40 lần: do lệnh to hơn, không phải đám đông.
+    assert spike["kind"] == "large_orders" and spike["metrics"]["volume_ratio"] > 10
     assert history.recent("BTCUSDT", START + 30 * MINUTE_MS)[-1].window_start_ms == START + 23 * MINUTE_MS
 
     minute_23 = spark.sql(

@@ -3,25 +3,28 @@
 from datetime import datetime, timezone
 
 
-def _iso_from_ms(ms):
+def iso_from_ms(ms):
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat(timespec="milliseconds")
 
 
-def make_alert(alert_type, symbol, event_time_ms, key, severity, direction, metrics, message):
+def make_alert(alert_type, symbol, event_time_ms, key, severity, direction, metrics, message,
+               kind=None):
     """Tạo cảnh báo theo định dạng của topic crypto_speed_alerts.
 
     alert_id = "{alert_type}|{symbol}|{key}" cố định cho cùng một sự kiện, để khi
     Spark chạy lại batch thì serving layer upsert đè lên chứ không sinh cảnh báo mới.
     event_time_ms là thời gian sự kiện (mili giây UTC), dùng cho cooldown.
+    kind (large_orders/crowd) chỉ có ở VOLUME_SPIKE.
     """
     return {
         "alert_id": f"{alert_type}|{symbol}|{key}",
         "alert_type": alert_type,
         "symbol": symbol,
-        "event_time": _iso_from_ms(event_time_ms),
+        "event_time": iso_from_ms(event_time_ms),
         "event_time_ms": int(event_time_ms),
         "severity": severity,
         "direction": direction,
+        "kind": kind,
         "metrics": metrics,
         "message": message,
         "detected_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),

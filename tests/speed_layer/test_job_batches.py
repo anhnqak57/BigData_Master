@@ -42,6 +42,34 @@ def test_bars_processor_emits_spike_after_history(spark, redis_client):
     assert len(RedisBarHistory(redis_client, 60).recent("BTCUSDT", START + 30 * MINUTE_MS)) == 22
 
 
+def test_bars_processor_emits_features_for_every_closed_bar(spark, redis_client):
+    settings = Settings()
+    bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
+    alerts, features = ListSink(), ListSink()
+    processor = BarsProcessor(settings, RedisBarHistory(redis_client, settings.spike_history_bars),
+                              CooldownGate(redis_client, settings.alert_cooldown_seconds), None, alerts,
+                              features)
+
+    processor(bars, 0)
+    first = sorted(r["id"] for r in features.alerts)
+    processor(bars, 0)  # Spark chạy lại cùng batch: cùng các id, serving layer ghi đè
+
+    # Mỗi nến đã đóng một bản ghi, kể cả nến không có cảnh báo.
+    assert first == [f"BTCUSDT|{START + m * MINUTE_MS}" for m in range(22)]
+    assert sorted(r["id"] for r in features.alerts) == sorted(first * 2)
+    by_minute = {(r["window_start_ms"] - START) // MINUTE_MS: r for r in features.alerts}
+    # Chưa đủ lịch sử: để trống, không bịa số.
+    assert by_minute[0]["volume_z"] is None and by_minute[0]["history_bars"] == 0
+    spike = by_minute[21]
+    assert spike["volume_z"] >= 3 and spike["volume_ratio"] > 10 and spike["history_bars"] == 21
+    assert spike["trade_count"] == 3 and spike["high"] >= spike["close"] >= spike["low"]
+    assert spike["window_start"] == alerts.alerts[0]["event_time"]
+    # Chỗ cho mô hình (nhóm C) có sẵn trong hợp đồng, hiện để trống.
+    for name in ("anomaly_score", "up_prob_15m", "volume_forecast", "volume_vs_forecast",
+                 "price_forecast_15m"):
+        assert spike[name] is None
+
+
 def test_bars_processor_uses_history_from_previous_batches(spark, redis_client):
     settings = Settings()
     trades = _trades(spark, _minute_trades(22, spike_minute=21))

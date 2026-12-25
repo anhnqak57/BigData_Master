@@ -6,14 +6,16 @@ Thiết kế chi tiết: [docs/superpowers/specs/2026-12-18-speed-layer-design.m
 ```text
 Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
                         ├─► metrics_1m, metrics_5m ─► Kafka crypto_speed_metrics
-                        ├─► bars (nến 1m đã chốt) ─► z-score + mô hình ─┐
-                        └─► whales (lệnh chủ động lớn) ─────────────────┴─► cooldown Redis ─► Kafka crypto_speed_alerts
+                        ├─► bars (nến 1m đã chốt) ─► bảng chỉ số mỗi nến ─► Kafka crypto_speed_bars
+                        │                          └► z-score, hướng, kiểu + mô hình ─┐
+                        └─► whales (lệnh chủ động lớn) ───────────────────────────────┴─► cooldown Redis ─► Kafka crypto_speed_alerts
 ```
 
 ## Yêu cầu
 
 - Python 3.11 trở lên, Java 17 (`JAVA_HOME` trỏ tới JDK 17).
-- Kafka có topic `crypto_trades` (do crawl layer ghi), `crypto_speed_metrics`, `crypto_speed_alerts`.
+- Kafka có topic `crypto_trades` (do crawl layer ghi), `crypto_speed_metrics`, `crypto_speed_bars`,
+  `crypto_speed_alerts`.
 - Redis.
 - Lần chạy đầu Spark tải connector Kafka từ Maven Central, cần mạng.
 
@@ -52,6 +54,7 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed
 | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Địa chỉ Kafka |
 | `SPEED_INPUT_TOPIC` | `crypto_trades` | Topic giao dịch đầu vào |
 | `SPEED_METRICS_TOPIC` | `crypto_speed_metrics` | Topic chỉ số |
+| `SPEED_BARS_TOPIC` | `crypto_speed_bars` | Topic bảng chỉ số của mỗi nến 1 phút đã chốt |
 | `SPEED_ALERTS_TOPIC` | `crypto_speed_alerts` | Topic cảnh báo |
 | `STARTING_OFFSETS` | `latest` | `earliest` để xử lý cả dữ liệu cũ; chỉ có tác dụng khi chưa có checkpoint |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis lưu lịch sử nến và cooldown |
@@ -62,6 +65,8 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed
 | `SPIKE_HISTORY_BARS` | `60` | Số nến 1 phút gần nhất dùng làm lịch sử |
 | `SPIKE_MIN_HISTORY` | `20` | Số nến tối thiểu trước khi bắt đầu phát hiện đột biến |
 | `SPIKE_Z_THRESHOLD` | `3.0` | Ngưỡng z-score cho đột biến giá/khối lượng |
+| `SPIKE_BUY_RATIO` | `0.6` | Đột biến khối lượng là `buy` khi tỷ lệ mua chủ động ≥ ngưỡng này và giá tăng |
+| `SPIKE_SELL_RATIO` | `0.4` | Đột biến khối lượng là `sell` khi tỷ lệ mua chủ động ≤ ngưỡng này và giá giảm; còn lại `mixed` |
 | `WHALE_DEFAULT_QUOTE` | `500000` | Ngưỡng giá trị một lệnh chủ động để coi là cá voi (đơn vị đồng định giá, ví dụ USDT) |
 | `WHALE_THRESHOLDS` | `{}` | Ngưỡng riêng theo cặp, JSON, ví dụ `{"BTCUSDT": 1000000}` |
 | `ALERT_COOLDOWN_SECONDS` | `300` | Khoảng tối thiểu giữa hai cảnh báo cùng loại, cùng cặp (theo thời gian sự kiện) |
@@ -82,17 +87,37 @@ khi có giao dịch mới; serving layer upsert theo `id`.
  "taker_buy_ratio":0.496,"computed_at":"2026-12-16T02:13:41.512Z"}
 ```
 
+`crypto_speed_bars`, key là symbol: một bản ghi cho **mỗi** nến 1 phút đã chốt của mỗi cặp, kể cả
+nến không có cảnh báo; serving layer upsert theo `id`. Đây là đầu vào cho quy tắc người dùng và
+biểu đồ. Các chỉ số so sánh là `null` khi chưa đủ `SPIKE_MIN_HISTORY` nến lịch sử (màn ghi
+"đang tích lũy dữ liệu"). Các trường mô hình là `null` cho tới khi nối mô hình của batch layer.
+
+```json
+{"id":"BTCUSDT|1797387180000","symbol":"BTCUSDT","window_start":"2026-12-16T02:13:00.000+00:00",
+ "window_start_ms":1797387180000,"open":44500.1,"high":44520.0,"low":44490.3,"close":44513.2,
+ "quote_volume":3650000.0,"trade_count":812,"taker_buy_ratio":0.72,
+ "return_pct":0.03,"log_quote_volume":15.1,"history_bars":60,
+ "volume_z":6.2,"return_z":0.4,"volume_ratio":6.7,"trade_count_ratio":1.3,"avg_trade_size_ratio":5.1,
+ "anomaly_score":null,"up_prob_15m":null,"volume_forecast":null,"volume_vs_forecast":null,
+ "price_forecast_15m":null,"computed_at":"2026-12-16T02:14:12.301+00:00"}
+```
+
 `crypto_speed_alerts`, key là symbol. `alert_type` là `WHALE`, `VOLUME_SPIKE`, `PRICE_SPIKE`
 hoặc `ML_PUMP_DUMP`. `alert_id` cố định cho cùng một sự kiện: Spark chạy lại batch có thể
 ghi lại cảnh báo, serving layer upsert theo `alert_id` để không bị trùng.
+`VOLUME_SPIKE` có hướng `direction` (`buy`, `sell`, `mixed`) và kiểu `kind` (`large_orders`
+khi khối lượng tăng chủ yếu do lệnh to hơn, `crowd` khi do nhiều lệnh hơn); `metrics` là bảng chỉ số
+của nến đó.
 
 ```json
 {"alert_id":"VOLUME_SPIKE|BTCUSDT|1797387180000","alert_type":"VOLUME_SPIKE",
  "symbol":"BTCUSDT","event_time":"2026-12-16T02:13:00.000+00:00","event_time_ms":1797387180000,
- "severity":"high","direction":null,
- "metrics":{"volume_z":6.2,"return_z":0.4,"return_pct":0.03,"log_quote_volume":15.1,
-            "open":44500.1,"close":44513.2,"quote_volume":3650000.0,"history_bars":60},
- "message":"BTCUSDT: khối lượng nến 1 phút cao bất thường (z = 6.2), 3,650,000 quote",
+ "severity":"high","direction":"buy","kind":"large_orders",
+ "metrics":{"volume_z":6.2,"return_z":0.4,"volume_ratio":6.7,"trade_count_ratio":1.3,
+            "avg_trade_size_ratio":5.1,"return_pct":0.03,"log_quote_volume":15.1,"history_bars":60,
+            "open":44500.1,"close":44513.2,"quote_volume":3650000.0,"trade_count":812,
+            "taker_buy_ratio":0.72},
+ "message":"BTCUSDT: khối lượng nến 1 phút gấp 6.7 lần mức thường (z = 6.2), hướng mua, kiểu lệnh lớn",
  "detected_at":"2026-12-16T02:14:12.301+00:00"}
 ```
 
@@ -125,6 +150,7 @@ Test cần `redis-server` trong `PATH` (tự khởi động trên cổng ngẫu 
 - Bản ghi lỗi bị loại mà không đếm: JSON hỏng, thiếu trường, giá/khối lượng không dương hoặc
   `NaN`/`Infinity`, thời điểm khớp ngoài 2017–2100 hoặc đi trước timestamp Kafka hơn 5 phút.
 - Khi xóa checkpoint để xử lý lại, trạng thái Redis cũ (lịch sử nến, cooldown) vẫn còn; dùng
-  `REDIS_KEY_PREFIX` mới để kết quả không bị ảnh hưởng.
+  `REDIS_KEY_PREFIX` mới để kết quả không bị ảnh hưởng. Redis còn lịch sử nến của bản trước
+  2026-12-25 (định dạng cũ, chưa có số lệnh) cũng phải đổi tiền tố.
 - Cảnh báo được ghi ít nhất một lần (at-least-once); tránh trùng dựa vào `alert_id`.
 - Chưa có luồng tin tức; định dạng cần có ghi trong tài liệu thiết kế.

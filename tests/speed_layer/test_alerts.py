@@ -19,6 +19,9 @@ def test_make_alert_fields():
     assert alert["event_time_ms"] == T0 + 123
     assert alert["event_time"] == "2026-12-16T02:13:00.123+00:00"
     assert alert["metrics"] == {"x": 1}
+    assert alert["kind"] is None
+    assert make_alert("VOLUME_SPIKE", "BTCUSDT", T0, T0, "medium", "buy", {}, "m",
+                      kind="crowd")["kind"] == "crowd"
 
 
 def test_gate_suppresses_within_cooldown(redis_client):

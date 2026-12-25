@@ -16,6 +16,7 @@ class Settings:
     input_topic: str = "crypto_trades"
     metrics_topic: str = "crypto_speed_metrics"
     alerts_topic: str = "crypto_speed_alerts"
+    bars_topic: str = "crypto_speed_bars"
     # earliest dùng khi muốn xử lý lại dữ liệu cũ trong Kafka; chỉ áp dụng khi chưa có checkpoint.
     starting_offsets: str = "latest"
     redis_url: str = "redis://localhost:6379/0"
@@ -28,6 +29,10 @@ class Settings:
     spike_history_bars: int = 60
     spike_min_history: int = 20
     spike_z_threshold: float = 3.0
+    # Hướng của đột biến khối lượng: mua khi tỷ lệ mua chủ động >= spike_buy_ratio và giá tăng,
+    # bán khi <= spike_sell_ratio và giá giảm (đặc tả mục 5.1).
+    spike_buy_ratio: float = 0.6
+    spike_sell_ratio: float = 0.4
     whale_default_quote: float = 500_000.0
     whale_thresholds: dict = field(default_factory=dict)
     alert_cooldown_seconds: int = 300
@@ -56,6 +61,7 @@ class Settings:
             input_topic=_env("SPEED_INPUT_TOPIC", defaults.input_topic),
             metrics_topic=_env("SPEED_METRICS_TOPIC", defaults.metrics_topic),
             alerts_topic=_env("SPEED_ALERTS_TOPIC", defaults.alerts_topic),
+            bars_topic=_env("SPEED_BARS_TOPIC", defaults.bars_topic),
             starting_offsets=_env("STARTING_OFFSETS", defaults.starting_offsets),
             redis_url=_env("REDIS_URL", defaults.redis_url),
             redis_key_prefix=_env("REDIS_KEY_PREFIX", defaults.redis_key_prefix),
@@ -65,6 +71,8 @@ class Settings:
             spike_history_bars=int(_env("SPIKE_HISTORY_BARS", defaults.spike_history_bars)),
             spike_min_history=int(_env("SPIKE_MIN_HISTORY", defaults.spike_min_history)),
             spike_z_threshold=float(_env("SPIKE_Z_THRESHOLD", defaults.spike_z_threshold)),
+            spike_buy_ratio=float(_env("SPIKE_BUY_RATIO", defaults.spike_buy_ratio)),
+            spike_sell_ratio=float(_env("SPIKE_SELL_RATIO", defaults.spike_sell_ratio)),
             whale_default_quote=float(_env("WHALE_DEFAULT_QUOTE", defaults.whale_default_quote)),
             whale_thresholds=thresholds,
             alert_cooldown_seconds=int(_env("ALERT_COOLDOWN_SECONDS", defaults.alert_cooldown_seconds)),
@@ -73,4 +81,6 @@ class Settings:
         )
         if settings.spike_min_history < 2 or settings.spike_history_bars < settings.spike_min_history:
             raise ValueError("Cần 2 <= SPIKE_MIN_HISTORY <= SPIKE_HISTORY_BARS")
+        if not 0 <= settings.spike_sell_ratio < settings.spike_buy_ratio <= 1:
+            raise ValueError("Cần 0 <= SPIKE_SELL_RATIO < SPIKE_BUY_RATIO <= 1")
         return settings

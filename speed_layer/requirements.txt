@@ -1,4 +1,6 @@
 pyspark==4.3.0
+# pyspark.ml (chấm điểm mô hình) import numpy nhưng pyspark không khai báo phụ thuộc này.
+numpy>=1.26
 redis>=5
 # Chỉ dùng cho producer giả lập; 2.0.2 không import được trên Python 3.12.
 kafka-python>=2.0.3

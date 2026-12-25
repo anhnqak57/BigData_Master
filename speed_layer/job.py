@@ -2,42 +2,51 @@
 
 Bốn query chạy trong cùng SparkSession, mỗi query có checkpoint riêng:
 - metrics_1m, metrics_5m: chỉ số theo cửa sổ, outputMode update, ghi thẳng Kafka.
-- bars: nến 1 phút đã chốt (append) → phát hiện đột biến, mô hình (tùy chọn) → cảnh báo.
+- bars: nến 1 phút đã chốt (append) → bảng chỉ số của mỗi nến, phát hiện đột biến,
+  mô hình (tùy chọn) → Kafka bảng chỉ số và cảnh báo.
 - whales: lệnh chủ động (gộp các lần khớp) vượt ngưỡng giá trị → cảnh báo cá voi.
 """
 
 import logging
 from collections import defaultdict
+from datetime import datetime, timezone
 from itertools import chain
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-from .alerts import CooldownGate, make_alert
+from .alerts import CooldownGate, iso_from_ms, make_alert
 from .anomaly import RedisBarHistory, bar_stats, spike_alerts
 from .ingest import deduplicate, parse_trades
 from .metrics import to_kafka_records, window_metrics
 from .ml import ModelScorer
-from .sinks import kafka_alert_sink
+from .sinks import kafka_json_sink
 
 LOG = logging.getLogger("speed_layer")
 
-_BAR_COLUMNS = ("symbol", "open", "close", "quote_volume", "trade_count", "taker_buy_ratio")
+_BAR_COLUMNS = ("symbol", "open", "high", "low", "close", "quote_volume", "trade_count",
+                "taker_buy_ratio")
+# Điểm của các mô hình (đặc tả chương 9). Chưa nối mô hình thì để trống, không bịa số.
+_MODEL_FIELDS = ("anomaly_score", "up_prob_15m", "volume_forecast", "volume_vs_forecast",
+                 "price_forecast_15m")
 
 
 class BarsProcessor:
     """Xử lý một micro-batch nến 1 phút đã chốt (dùng trong foreachBatch).
 
+    Với mỗi nến: tính bảng chỉ số (một bản ghi cho mọi nến, kể cả nến bình thường, ghi đè theo
+    id = "{symbol}|{mốc mở nến}"), phát hiện đột biến và chấm điểm mô hình.
     Lịch sử nến lấy từ Redis trước nến sớm nhất của batch và chỉ những nến cũ hơn phần
     lịch sử đó mới bị xóa, nên chạy lại cùng batch (ví dụ khi ghi Kafka lỗi) cho cùng kết quả.
     """
 
-    def __init__(self, settings, history, gate, scorer, sink):
+    def __init__(self, settings, history, gate, scorer, sink, bars_sink=None):
         self.settings = settings
         self.history = history
         self.gate = gate
         self.scorer = scorer
         self.sink = sink
+        self.bars_sink = bars_sink
 
     def __call__(self, batch_df: DataFrame, batch_id: int):
         # Mỗi cặp chỉ có một nến mỗi phút nên lượng dữ liệu đưa về driver nhỏ.
@@ -48,7 +57,7 @@ class BarsProcessor:
         for row in rows:
             by_symbol[row.symbol].append(row.asDict())
 
-        alerts, model_rows = [], []
+        alerts, records = [], []
         for symbol, bars in by_symbol.items():
             bars.sort(key=lambda bar: bar["window_start_ms"])
             history = self.history.recent(symbol, bars[0]["window_start_ms"])
@@ -59,12 +68,17 @@ class BarsProcessor:
             for bar in bars:
                 bar_alerts, features = spike_alerts(
                     bar, history[-self.settings.spike_history_bars:],
-                    self.settings.spike_z_threshold, self.settings.spike_min_history)
+                    self.settings.spike_z_threshold, self.settings.spike_min_history,
+                    self.settings.spike_buy_ratio, self.settings.spike_sell_ratio)
                 alerts.extend(bar_alerts)
-                model_rows.append({**features, "symbol": symbol,
-                                   "window_start_ms": bar["window_start_ms"],
-                                   "trade_count": float(bar["trade_count"]),
-                                   "taker_buy_ratio": bar["taker_buy_ratio"]})
+                records.append({
+                    "id": f"{symbol}|{bar['window_start_ms']}",
+                    **bar,
+                    "window_start": iso_from_ms(bar["window_start_ms"]),
+                    **features,
+                    **{name: None for name in _MODEL_FIELDS},
+                    "computed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                })
                 stats = bar_stats(bar)
                 self.history.add(symbol, stats)
                 history.append(stats)
@@ -72,8 +86,10 @@ class BarsProcessor:
                 self.history.trim_before(symbol, keep_from)
 
         if self.scorer is not None:
-            alerts.extend(self.scorer.score(batch_df.sparkSession, model_rows))
+            alerts.extend(self.scorer.score(batch_df.sparkSession, records))
         emitted = self.gate.filter(alerts)
+        if self.bars_sink is not None:
+            self.bars_sink(batch_df.sparkSession, records)
         self.sink(batch_df.sparkSession, emitted)
         LOG.info("bars batch %s: %s nến, %s cảnh báo, phát %s", batch_id, len(rows), len(alerts),
                  len(emitted))
@@ -158,7 +174,8 @@ def read_trades(spark, settings) -> DataFrame:
 def build_queries(spark, settings, redis_client):
     """Khởi động bốn streaming query và trả về danh sách query."""
     checkpoint = settings.checkpoint_dir.rstrip("/")
-    sink = kafka_alert_sink(settings)
+    sink = kafka_json_sink(settings, settings.alerts_topic)
+    bars_sink = kafka_json_sink(settings, settings.bars_topic)
     gate = CooldownGate(redis_client, settings.alert_cooldown_seconds, settings.redis_key_prefix)
     scorer = ModelScorer.load(spark, settings.ml_model_path, settings.ml_score_threshold)
     trigger = {"processingTime": settings.trigger_interval}
@@ -183,7 +200,7 @@ def build_queries(spark, settings, redis_client):
         .foreachBatch(BarsProcessor(
             settings,
             RedisBarHistory(redis_client, settings.spike_history_bars, settings.redis_key_prefix),
-            gate, scorer, sink))
+            gate, scorer, sink, bars_sink))
         .option("checkpointLocation", f"{checkpoint}/bars")
         .outputMode("append")
         .trigger(**trigger)

@@ -109,7 +109,8 @@ Kafka crypto_trades
       │        → Kafka crypto_speed_metrics (id = symbol|window|start)
       │
       ├──► [Q2 bars]     window 1m, outputMode=append (nến đã chốt)
-      │        → foreachBatch: lịch sử Redis → z-score giá/khối lượng
+      │        → foreachBatch: lịch sử Redis → bảng chỉ số của mỗi nến → Kafka crypto_speed_bars
+      │                        → z-score giá/khối lượng, hướng, kiểu
       │                        → (tùy chọn) mô hình MLlib chấm điểm
       │                        → cooldown Redis → Kafka crypto_speed_alerts
       │
@@ -129,15 +130,26 @@ Chế độ `update` để dashboard thấy nến đang chạy; bản ghi sau gh
 
 ### 6.2 Đột biến giá/khối lượng (Q2)
 
-Với mỗi nến 1 phút đã chốt của một cặp:
+Với mỗi nến 1 phút đã chốt của một cặp, công thức theo chương 8 của đặc tả nghiệp vụ
+(`docs/product/dac-ta-nghiep-vu-v1.0.md`); batch layer dùng cùng công thức:
 
-- `return_pct = (close - open) / open * 100`, `log_quote_volume = ln(1 + quote_volume)`.
-- Lấy tối đa `SPIKE_HISTORY_BARS` (mặc định 60) nến trước đó trong Redis. Cần ít nhất
-  `SPIKE_MIN_HISTORY` (mặc định 20) nến mới tính z-score; độ lệch chuẩn bằng 0 thì bỏ qua.
-- `VOLUME_SPIKE` khi z-score khối lượng ≥ `SPIKE_Z_THRESHOLD` (mặc định 3.0).
-- `PRICE_SPIKE` khi |z-score lợi suất| ≥ ngưỡng, kèm hướng `up`/`down`.
+- Lấy tối đa `SPIKE_HISTORY_BARS` (mặc định 60) nến trước đó trong Redis. "Mức thường" của một
+  đại lượng là trung bình của nó trên các nến này. Cần ít nhất `SPIKE_MIN_HISTORY` (mặc định 20)
+  nến mới tính các chỉ số so sánh; chưa đủ thì các chỉ số đó là `null`.
+- `return_pct = (close - open) / open * 100`; `volume_z` là z-score của `ln(quote_volume)` và
+  `return_z` là z-score của `return_pct` so với lịch sử (độ lệch chuẩn tổng thể; bằng 0 thì `null`).
+- `volume_ratio = quote_volume / mức thường`; `trade_count_ratio = trade_count / mức thường`;
+  `avg_trade_size_ratio = (quote_volume / trade_count) / mức thường`.
+- Bảng chỉ số trên được phát cho **mọi** nến đã chốt vào `crypto_speed_bars`
+  (`id = symbol|mốc mở nến`), kể cả khi không có cảnh báo: đây là đầu vào của quy tắc người dùng
+  và biểu đồ ở backend web.
+- `VOLUME_SPIKE` khi `volume_z` ≥ `SPIKE_Z_THRESHOLD` (mặc định 3.0), kèm:
+  - hướng `direction`: `buy` khi `taker_buy_ratio` ≥ `SPIKE_BUY_RATIO` (0.6) và `close > open`;
+    `sell` khi `taker_buy_ratio` ≤ `SPIKE_SELL_RATIO` (0.4) và `close < open`; còn lại `mixed`;
+  - kiểu `kind`: `large_orders` khi `avg_trade_size_ratio` ≥ `trade_count_ratio`, ngược lại `crowd`.
+- `PRICE_SPIKE` khi |`return_z`| ≥ ngưỡng, kèm hướng `up`/`down`.
 - Lịch sử Redis là sorted set `{REDIS_KEY_PREFIX}:bars:{symbol}`, score = mốc mở nến, member là
-  chuỗi cố định của nến đó. Ghi lại cùng nến không tạo bản trùng.
+  `"{mốc}:{quote_volume}:{trade_count}:{return_pct}"`. Ghi lại cùng nến không tạo bản trùng.
 - Mỗi batch đọc lịch sử trước nến sớm nhất của batch. Chỉ sau khi xử lý xong mới xóa các nến cũ hơn
   nến cũ nhất đã đọc. Nhờ vậy khi Spark chạy lại batch (ví dụ ghi Kafka lỗi), lịch sử đọc được giống
   hệt lần đầu và kết quả không đổi. Cắt lịch sử theo thứ hạng ngay khi ghi sẽ phá tính chất này.
@@ -187,12 +199,26 @@ huấn luyện mô hình có đúng các cột này.
  "taker_buy_base_volume":..,"taker_buy_ratio":..,"computed_at":"..."}
 ```
 
-`crypto_speed_alerts` (key = symbol):
+`crypto_speed_bars` (key = symbol), một bản ghi cho mỗi nến 1 phút đã chốt. Các trường mô hình
+(`anomaly_score`, `up_prob_15m`, `volume_forecast`, `volume_vs_forecast`, `price_forecast_15m`)
+là `null` cho tới khi nối mô hình:
+
+```json
+{"id":"BTCUSDT|1797387180000","symbol":"BTCUSDT","window_start":"...","window_start_ms":1797387180000,
+ "open":..,"high":..,"low":..,"close":..,"quote_volume":..,"trade_count":..,"taker_buy_ratio":..,
+ "return_pct":..,"log_quote_volume":..,"history_bars":60,
+ "volume_z":..,"return_z":..,"volume_ratio":..,"trade_count_ratio":..,"avg_trade_size_ratio":..,
+ "anomaly_score":null,"up_prob_15m":null,"volume_forecast":null,"volume_vs_forecast":null,
+ "price_forecast_15m":null,"computed_at":"..."}
+```
+
+`crypto_speed_alerts` (key = symbol); `kind` chỉ khác `null` ở `VOLUME_SPIKE`:
 
 ```json
 {"alert_id":"VOLUME_SPIKE|BTCUSDT|1797387180000","alert_type":"VOLUME_SPIKE",
- "symbol":"BTCUSDT","event_time":"...","severity":"high","direction":null,
- "metrics":{"volume_z":4.2,"return_z":0.3,"quote_volume":...},"message":"...",
+ "symbol":"BTCUSDT","event_time":"...","severity":"high","direction":"buy","kind":"large_orders",
+ "metrics":{"volume_z":4.2,"volume_ratio":6.1,"trade_count_ratio":1.2,"avg_trade_size_ratio":5.0,
+            "return_z":0.3,"taker_buy_ratio":0.72,"quote_volume":...},"message":"...",
  "detected_at":"..."}
 ```
 
