@@ -11,6 +11,7 @@ from pyspark.sql import SparkSession
 
 from .config import Settings
 from .job import build_queries
+from .ops import OpsMetrics, ProgressListener, start_metrics_server
 
 LOG = logging.getLogger("speed_layer")
 
@@ -39,9 +40,15 @@ def main():
     redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
     redis_client.ping()
 
+    metrics = OpsMetrics()
+    if settings.metrics_port:
+        start_metrics_server(metrics, settings.metrics_port)
+        LOG.info("Số liệu vận hành cho Prometheus tại cổng %s, đường dẫn /metrics", settings.metrics_port)
+
     spark = create_spark()
     spark.sparkContext.setLogLevel(os.getenv("SPARK_LOG_LEVEL", "WARN"))
-    queries = build_queries(spark, settings, redis_client)
+    spark.streams.addListener(ProgressListener(metrics))
+    queries = build_queries(spark, settings, redis_client, metrics)
     LOG.info("Đã khởi động %s query: %s", len(queries), ", ".join(q.name for q in queries))
     exit_code = 0
     try:

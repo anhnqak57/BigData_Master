@@ -20,6 +20,7 @@ from .anomaly import RedisBarHistory, bar_stats, spike_alerts
 from .ingest import deduplicate, parse_trades
 from .metrics import to_kafka_records, window_metrics
 from .ml import MODEL_FIELDS, ModelScorer
+from .ops import OpsMetrics, record_alerts
 from .sinks import kafka_json_sink
 
 LOG = logging.getLogger("speed_layer")
@@ -37,13 +38,14 @@ class BarsProcessor:
     lịch sử đó mới bị xóa, nên chạy lại cùng batch (ví dụ khi ghi Kafka lỗi) cho cùng kết quả.
     """
 
-    def __init__(self, settings, history, gate, scorer, sink, bars_sink=None):
+    def __init__(self, settings, history, gate, scorer, sink, bars_sink=None, metrics=None):
         self.settings = settings
         self.history = history
         self.gate = gate
         self.scorer = scorer
         self.sink = sink
         self.bars_sink = bars_sink
+        self.metrics = metrics or OpsMetrics()
 
     def __call__(self, batch_df: DataFrame, batch_id: int):
         # Mỗi cặp chỉ có một nến mỗi phút nên lượng dữ liệu đưa về driver nhỏ.
@@ -82,6 +84,7 @@ class BarsProcessor:
                 history.append(stats)
             if keep_from is not None:
                 self.history.trim_before(symbol, keep_from)
+            self.metrics.set("speed_latest_bar_start_seconds", bars[-1]["window_start_ms"] / 1000, symbol=symbol)
 
         if self.scorer is not None:
             alerts.extend(self.scorer.score(batch_df.sparkSession, records))
@@ -89,6 +92,7 @@ class BarsProcessor:
         if self.bars_sink is not None:
             self.bars_sink(batch_df.sparkSession, records)
         self.sink(batch_df.sparkSession, emitted)
+        record_alerts(self.metrics, emitted, event_end_offset_ms=60_000)  # sự kiện kết thúc khi nến đóng
         LOG.info("bars batch %s: %s nến, %s cảnh báo, phát %s", batch_id, len(rows), len(alerts),
                  len(emitted))
 
@@ -125,10 +129,11 @@ def whale_orders(trades: DataFrame, settings) -> DataFrame:
 class WhalesProcessor:
     """Tạo cảnh báo cá voi từ một micro-batch lệnh lớn do whale_orders sinh ra."""
 
-    def __init__(self, settings, gate, sink):
+    def __init__(self, settings, gate, sink, metrics=None):
         self.settings = settings
         self.gate = gate
         self.sink = sink
+        self.metrics = metrics or OpsMetrics()
 
     def __call__(self, batch_df: DataFrame, batch_id: int):
         rows = batch_df.select(
@@ -152,6 +157,7 @@ class WhalesProcessor:
             ))
         emitted = self.gate.filter(alerts)
         self.sink(batch_df.sparkSession, emitted)
+        record_alerts(self.metrics, emitted)
         LOG.info("whales batch %s: %s lệnh lớn, phát %s", batch_id, len(rows), len(emitted))
 
 
@@ -169,8 +175,9 @@ def read_trades(spark, settings) -> DataFrame:
     return deduplicate(parse_trades(raw), settings.watermark_delay)
 
 
-def build_queries(spark, settings, redis_client):
+def build_queries(spark, settings, redis_client, metrics=None):
     """Khởi động bốn streaming query và trả về danh sách query."""
+    metrics = metrics or OpsMetrics()
     checkpoint = settings.checkpoint_dir.rstrip("/")
     sink = kafka_json_sink(settings, settings.alerts_topic)
     bars_sink = kafka_json_sink(settings, settings.bars_topic)
@@ -181,9 +188,9 @@ def build_queries(spark, settings, redis_client):
     queries = []
 
     for label, window, slide in (("1m", "1 minute", None), ("5m", "5 minutes", "1 minute")):
-        metrics = window_metrics(read_trades(spark, settings), window, slide, label)
+        windowed = window_metrics(read_trades(spark, settings), window, slide, label)
         queries.append(
-            to_kafka_records(metrics).writeStream.queryName(f"metrics_{label}")
+            to_kafka_records(windowed).writeStream.queryName(f"metrics_{label}")
             .format("kafka")
             .option("kafka.bootstrap.servers", settings.kafka_bootstrap)
             .option("topic", settings.metrics_topic)
@@ -199,7 +206,7 @@ def build_queries(spark, settings, redis_client):
         .foreachBatch(BarsProcessor(
             settings,
             RedisBarHistory(redis_client, settings.spike_history_bars, settings.redis_key_prefix),
-            gate, scorer, sink, bars_sink))
+            gate, scorer, sink, bars_sink, metrics))
         .option("checkpointLocation", f"{checkpoint}/bars")
         .outputMode("append")
         .trigger(**trigger)
@@ -209,7 +216,7 @@ def build_queries(spark, settings, redis_client):
     whales = whale_orders(read_trades(spark, settings), settings)
     queries.append(
         whales.writeStream.queryName("whales")
-        .foreachBatch(WhalesProcessor(settings, gate, sink))
+        .foreachBatch(WhalesProcessor(settings, gate, sink, metrics))
         .option("checkpointLocation", f"{checkpoint}/whales")
         .outputMode("append")
         .trigger(**trigger)

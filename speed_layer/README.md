@@ -75,6 +75,7 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed
 | `ML_MODEL_DIR` | trống | Thư mục mô hình của batch layer (xem mục Mô hình MLlib); trống thì không chấm điểm |
 | `ML_RELOAD_SECONDS` | `300` | Chu kỳ kiểm tra thư mục mô hình để nạp phiên bản mới |
 | `ML_SCORE_THRESHOLD` | `0.8` | Ngưỡng `anomaly_score` của M1 cho cảnh báo `ML_PUMP_DUMP` |
+| `METRICS_PORT` | `9108` | Cổng HTTP phục vụ `/metrics` cho Prometheus (xem mục Giám sát vận hành); `0` để tắt |
 | `SPARK_SHUFFLE_PARTITIONS` | `4` | Số partition state; đổi sau khi đã chạy thì phải xóa checkpoint |
 
 ## Đầu ra
@@ -152,6 +153,33 @@ Hợp đồng với batch layer:
 M4a dự báo khối lượng của chính nến vừa chốt từ các nến trước (lag) và giờ trong ngày, nên
 `volume_vs_forecast` có ngay khi nến đóng mà không cần giữ trạng thái giữa hai nến.
 Nến chưa đủ 20 nến lịch sử không được chấm (thiếu z-score).
+
+## Giám sát vận hành
+
+Speed phục vụ số liệu vận hành theo định dạng Prometheus tại `http://<máy chạy>:9108/metrics`
+(đặc tả mục 10.3, Grafana nội bộ D10). Không cần thư viện ngoài. Prometheus kéo endpoint này,
+Grafana đọc Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: speed-layer
+    static_configs:
+      - targets: ["host.docker.internal:9108"]  # hoặc địa chỉ máy chạy speed layer
+```
+
+| Số liệu | Kiểu | Nhãn | Ý nghĩa và cách dùng trên Grafana |
+| --- | --- | --- | --- |
+| `speed_batch_duration_seconds` | gauge | `query` | Thời gian xử lý micro-batch gần nhất; cảnh báo khi vượt `TRIGGER_INTERVAL` (5 giây) |
+| `speed_input_rows_per_second` | gauge | `query` | Số dòng vào mỗi giây |
+| `speed_batch_input_rows` | gauge | `query` | Số dòng vào của micro-batch gần nhất |
+| `speed_latest_bar_start_seconds` | gauge | `symbol` | Mốc mở của nến mới nhất đã chốt. Tuổi nến: `time() - speed_latest_bar_start_seconds - 60`; một cặp ngừng có dữ liệu khi tuổi vượt 180 giây (kịch bản AT-14) |
+| `speed_alerts_total` | counter | `alert_type` | Cảnh báo mỗi giờ theo loại: `increase(speed_alerts_total[1h])` |
+| `speed_alert_latency_seconds` | summary | `alert_type` | Độ trễ từ lúc nến đóng (hoặc lệnh khớp) tới lúc phát cảnh báo. Trung bình: `rate(..._sum[5m]) / rate(..._count[5m])`; mục tiêu nghiệm thu là dưới 60 giây tính tới màn hình |
+
+Số liệu micro-batch lấy từ `StreamingQueryListener` của Spark; mốc nến và cảnh báo ghi trong
+`foreachBatch`. Speed xuất giá trị thô để Grafana tự tính tuổi và tốc độ: nếu Speed treo,
+`time()` của Grafana vẫn chạy nên tuổi nến vẫn tăng và cảnh báo vận hành vẫn kêu.
+Khi xử lý lại dữ liệu cũ, độ trễ cảnh báo đo được rất lớn vì sự kiện đã qua lâu; đó là số thật.
 
 ## Kiểm thử
 

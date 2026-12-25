@@ -196,6 +196,19 @@ và `meta.json` ghi sau cùng. Hợp đồng đầy đủ (đầu vào, đầu r
 - `anomaly_score` ≥ `ML_SCORE_THRESHOLD` (mặc định 0.8) tạo cảnh báo `ML_PUMP_DUMP`.
 - Không có `ML_MODEL_DIR` hoặc thiếu mô hình: trường tương ứng là `null`, không bịa số.
 
+### 6.6 Số liệu vận hành (đặc tả mục 10.3)
+
+`speed_layer/ops.py` phục vụ `/metrics` theo định dạng text của Prometheus bằng `http.server`
+(cổng `METRICS_PORT`, mặc định 9108), không thêm thư viện. Danh sách số liệu và truy vấn Grafana
+ở README mục "Giám sát vận hành".
+
+- Thời gian xử lý, số dòng vào của từng micro-batch theo query: chép từ `StreamingQueryListener`
+  của Spark, không tự đo trong processor.
+- Mốc mở nến mới nhất theo cặp (`speed_latest_bar_start_seconds`) và bộ đếm, độ trễ cảnh báo theo
+  loại: ghi trong `BarsProcessor` và `WhalesProcessor` sau khi phát.
+- Xuất giá trị thô, Grafana tính tuổi và tốc độ bằng `time()` và `rate()`: Speed treo thì tuổi
+  nến trên Grafana vẫn tăng, đúng điều AT-14 cần phát hiện.
+
 ## 7. Định dạng đầu ra
 
 `crypto_speed_metrics` (key = symbol):

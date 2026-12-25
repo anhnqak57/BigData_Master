@@ -40,6 +40,8 @@ class Settings:
     ml_model_dir: str | None = None
     ml_reload_seconds: int = 300
     ml_score_threshold: float = 0.8
+    # Cổng HTTP phục vụ /metrics cho Prometheus (Grafana nội bộ, đặc tả mục 10.3); 0 để tắt.
+    metrics_port: int = 9108
 
     @classmethod
     def from_env(cls):
@@ -81,6 +83,7 @@ class Settings:
             ml_model_dir=_env("ML_MODEL_DIR", None),
             ml_reload_seconds=int(_env("ML_RELOAD_SECONDS", defaults.ml_reload_seconds)),
             ml_score_threshold=float(_env("ML_SCORE_THRESHOLD", defaults.ml_score_threshold)),
+            metrics_port=int(_env("METRICS_PORT", defaults.metrics_port)),
         )
         if settings.spike_min_history < 2 or settings.spike_history_bars < settings.spike_min_history:
             raise ValueError("Cần 2 <= SPIKE_MIN_HISTORY <= SPIKE_HISTORY_BARS")

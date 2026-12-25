@@ -70,6 +70,27 @@ def test_bars_processor_emits_features_for_every_closed_bar(spark, redis_client)
         assert spike[name] is None
 
 
+def test_processors_record_ops_metrics(spark, redis_client):
+    from speed_layer.ops import OpsMetrics
+
+    settings = replace(Settings(), whale_default_quote=1000.0)
+    metrics = OpsMetrics()
+    bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
+    BarsProcessor(settings, RedisBarHistory(redis_client, 60), CooldownGate(redis_client, 300), None,
+                  ListSink(), metrics=metrics)(bars, 0)
+    whales = whale_orders(_trades(spark, [trade_payload(trade_id=1, price="100", qty="20", time_ms=START)]),
+                          settings)
+    WhalesProcessor(settings, CooldownGate(redis_client, 300), ListSink(), metrics=metrics)(whales, 0)
+
+    text = metrics.render()
+    # Mốc mở của nến mới nhất theo cặp, Grafana tính tuổi bằng time() - giá trị - 60.
+    assert f'speed_latest_bar_start_seconds{{symbol="BTCUSDT"}} {(START + 21 * MINUTE_MS) / 1000}' in text
+    assert 'speed_alerts_total{alert_type="VOLUME_SPIKE"} 1' in text
+    assert 'speed_alerts_total{alert_type="WHALE"} 1' in text
+    assert 'speed_alert_latency_seconds_count{alert_type="VOLUME_SPIKE"} 1' in text
+    assert 'speed_alert_latency_seconds_count{alert_type="WHALE"} 1' in text
+
+
 def test_bars_processor_uses_history_from_previous_batches(spark, redis_client):
     settings = Settings()
     trades = _trades(spark, _minute_trades(22, spike_minute=21))
