@@ -149,6 +149,7 @@ Hợp đồng với batch layer:
 | Đầu vào | DataFrame có đủ cột double trong `speed_layer.ml.FEATURE_COLUMNS`: bảng chỉ số của nến, `hour_of_day` (UTC), `quote_volume_lag_1..5`, `return_pct_lag_1..5`. `VectorAssembler` trong pipeline tự chọn cột cần dùng; không được dùng cột ngoài danh sách |
 | Đầu ra | M1, M2: cột `probability` (phần tử thứ 2 là xác suất lớp dương), hoặc trực tiếp cột `anomaly_score` nếu dùng Isolation Forest của thư viện ngoài. M4a, M4b: cột `prediction` |
 | Nạp lại | Mỗi `ML_RELOAD_SECONDS` Speed quét thư mục; có phiên bản mới thì dùng từ batch kế tiếp. Mỗi bản ghi nến ghi `model_versions` đã chấm nó |
+| Mô hình lỗi | Mô hình không nạp được hoặc chấm điểm lỗi (ví dụ thiếu cột) thì Speed ghi lỗi vào log, để trống trường mô hình và vẫn phát cảnh báo theo luật; thử nạp lại ở chu kỳ kế tiếp. Cảnh báo theo luật không phụ thuộc batch layer |
 
 M4a dự báo khối lượng của chính nến vừa chốt từ các nến trước (lag) và giờ trong ngày, nên
 `volume_vs_forecast` có ngay khi nến đóng mà không cần giữ trạng thái giữa hai nến.

@@ -95,7 +95,7 @@ class ModelScorer:
         self.threshold = threshold
 
     @classmethod
-    def load(cls, spark, model_dir, threshold, reload_seconds=300):
+    def load(cls, model_dir, threshold, reload_seconds=300):
         """Trả về None khi không cấu hình thư mục mô hình."""
         if not model_dir:
             return None

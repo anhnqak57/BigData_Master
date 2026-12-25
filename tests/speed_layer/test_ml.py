@@ -60,7 +60,7 @@ def ml():
 
 
 def test_scorer_none_without_dir(spark):
-    assert ModelScorer.load(spark, None, 0.8) is None
+    assert ModelScorer.load(None, 0.8) is None
 
 
 def test_scorer_fills_model_fields_and_flags_anomaly(spark, tmp_path, ml):
@@ -70,7 +70,7 @@ def test_scorer_fills_model_fields_and_flags_anomaly(spark, tmp_path, ml):
     _save(spark, tmp_path, "m4a_volume", "v1", LinearRegression(), ["quote_volume_lag_1"], _regression_rows(2.0))
     _save(spark, tmp_path, "m4b_price", "v3", LinearRegression(), ["close"], _price_rows(),
           meta={"trained_at": "2026-12-25", "metrics": {"rmse": 1.5}})
-    scorer = ModelScorer.load(spark, str(tmp_path), 0.5)
+    scorer = ModelScorer.load(str(tmp_path), 0.5)
     spike, normal, young = (_record(i=1, volume_z=10.0, quote_volume=1000.0, lag1=500.0, close=60.0),
                             _record(i=2, volume_z=0.0), _record(i=3, volume_z=None))
 
@@ -98,7 +98,7 @@ def test_registry_uses_latest_complete_version_and_reloads(spark, tmp_path, ml):
     # Phiên bản mới hơn nhưng chưa có meta.json: batch layer đang ghi dở, không được nạp.
     _save(spark, tmp_path, "m4a_volume", "2026-12-25", LinearRegression(), ["quote_volume_lag_1"],
           _regression_rows(3.0), complete=False)
-    scorer = ModelScorer.load(spark, str(tmp_path), 0.8, reload_seconds=0)
+    scorer = ModelScorer.load(str(tmp_path), 0.8, reload_seconds=0)
 
     first = _record(lag1=500.0)
     scorer.score(spark, [first])
@@ -115,7 +115,7 @@ def test_registry_uses_latest_complete_version_and_reloads(spark, tmp_path, ml):
 
 
 def test_scorer_without_any_model_leaves_fields_empty(spark, tmp_path):
-    scorer = ModelScorer.load(spark, str(tmp_path / "empty"), 0.8)
+    scorer = ModelScorer.load(str(tmp_path / "empty"), 0.8)
     record = _record()
 
     assert scorer.score(spark, [record]) == [] and scorer.score(spark, []) == []

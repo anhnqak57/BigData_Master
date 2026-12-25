@@ -87,7 +87,12 @@ class BarsProcessor:
             self.metrics.set("speed_latest_bar_start_seconds", bars[-1]["window_start_ms"] / 1000, symbol=symbol)
 
         if self.scorer is not None:
-            alerts.extend(self.scorer.score(batch_df.sparkSession, records))
+            try:
+                alerts.extend(self.scorer.score(batch_df.sparkSession, records))
+            except Exception:  # noqa: BLE001
+                # Mô hình hỏng là lỗi của batch layer; cảnh báo theo luật vẫn phải chạy (luật 5.4.5).
+                # Trường mô hình giữ None, registry thử nạp lại ở lần kiểm tra kế tiếp.
+                LOG.exception("bars batch %s: chấm điểm mô hình lỗi, bỏ qua điểm mô hình", batch_id)
         emitted = self.gate.filter(alerts)
         if self.bars_sink is not None:
             self.bars_sink(batch_df.sparkSession, records)
@@ -182,8 +187,7 @@ def build_queries(spark, settings, redis_client, metrics=None):
     sink = kafka_json_sink(settings, settings.alerts_topic)
     bars_sink = kafka_json_sink(settings, settings.bars_topic)
     gate = CooldownGate(redis_client, settings.alert_cooldown_seconds, settings.redis_key_prefix)
-    scorer = ModelScorer.load(spark, settings.ml_model_dir, settings.ml_score_threshold,
-                              settings.ml_reload_seconds)
+    scorer = ModelScorer.load(settings.ml_model_dir, settings.ml_score_threshold, settings.ml_reload_seconds)
     trigger = {"processingTime": settings.trigger_interval}
     queries = []
 

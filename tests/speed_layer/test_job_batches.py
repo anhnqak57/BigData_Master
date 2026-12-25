@@ -42,6 +42,25 @@ def test_bars_processor_emits_spike_after_history(spark, redis_client):
     assert len(RedisBarHistory(redis_client, 60).recent("BTCUSDT", START + 30 * MINUTE_MS)) == 22
 
 
+class BrokenScorer:
+    def score(self, spark, records):
+        raise RuntimeError("mô hình của batch layer không nạp được")
+
+
+def test_bars_processor_keeps_rules_when_scorer_fails(spark, redis_client):
+    settings = Settings()
+    bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
+    alerts, features = ListSink(), ListSink()
+    processor = BarsProcessor(settings, RedisBarHistory(redis_client, settings.spike_history_bars),
+                              CooldownGate(redis_client, settings.alert_cooldown_seconds), BrokenScorer(),
+                              alerts, features)
+
+    processor(bars, 0)  # không được ném lỗi: mô hình hỏng không làm dừng cảnh báo theo luật
+
+    assert [a["alert_type"] for a in alerts.alerts] == ["VOLUME_SPIKE"]
+    assert len(features.alerts) == 22 and all(r["anomaly_score"] is None for r in features.alerts)
+
+
 def test_bars_processor_emits_features_for_every_closed_bar(spark, redis_client):
     settings = Settings()
     bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
