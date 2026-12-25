@@ -168,7 +168,12 @@ class RedisBarHistory:
             self._key(symbol), f"({before_ms}", "-inf", start=0, num=self.max_bars)
         bars = []
         for member in reversed(members):
-            start_ms, quote_volume, trade_count, return_pct = member.split(":")
+            parts = member.split(":")
+            if len(parts) != 4:
+                # Member của bản trước 2026-12-25 (3 trường, không có số lệnh): bỏ qua, lịch sử
+                # tự đầy lại sau max_bars phút thay vì làm job dừng.
+                continue
+            start_ms, quote_volume, trade_count, return_pct = parts
             bars.append(BarStats(int(start_ms), float(quote_volume), int(trade_count), float(return_pct)))
         return bars
 

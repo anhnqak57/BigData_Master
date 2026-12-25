@@ -154,6 +154,14 @@ def test_history_trim_before(redis_client):
         b.window_start_ms for b in bars[2:]]
 
 
+def test_history_skips_members_of_old_format(redis_client):
+    history = RedisBarHistory(redis_client, max_bars=10)
+    redis_client.zadd("speed:bars:BTCUSDT", {f"{START}:6.9:0.05": START})  # bản cũ: không có số lệnh
+    history.add("BTCUSDT", _history(2)[1])
+
+    assert [b.window_start_ms for b in history.recent("BTCUSDT", START + 10 * MINUTE)] == [START + MINUTE]
+
+
 def test_history_key_prefix(redis_client):
     RedisBarHistory(redis_client, 10, key_prefix="team-a").add("BTCUSDT", _history(1)[0])
 
