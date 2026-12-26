@@ -105,8 +105,21 @@ function drawingEvents(latest: RefObject<KChartProps>) {
   return {
     onPressedMoveEnd: ({ overlay }: OverlayEvent<unknown>) => {
       const moved = fromOverlay(overlay)
-      const { drawings, onDrawingsChange } = latest.current
-      if (moved) onDrawingsChange(drawings.map((drawing) => (drawing.id === moved.id ? moved : drawing)))
+      if (!moved) return
+      const { drawings, onDrawingsChange, period } = latest.current
+      const step = PERIOD_MINUTES[period] * MINUTE_MS
+      const candle = (timestamp: number) => Math.floor(timestamp / step)
+      onDrawingsChange(
+        drawings.map((drawing) => {
+          if (drawing.id !== moved.id) return drawing
+          // KLineCharts tính lại thời gian từ chỉ số nến nên đưa về đầu nến; điểm còn ở nến cũ thì giữ mốc đã lưu.
+          const points = moved.points.map((point, i) => {
+            const before = drawing.points[i]?.timestamp
+            return before !== undefined && candle(before) === candle(point.timestamp) ? { ...point, timestamp: before } : point
+          })
+          return { ...moved, points }
+        }),
+      )
     },
     onRemoved: ({ overlay }: OverlayEvent<unknown>) => {
       if (redrawing) return
@@ -146,6 +159,8 @@ export function KChart(props: KChartProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading')
   const [loaded, setLoaded] = useState(0)
   const [closedAt, setClosedAt] = useState(0)
+  // Tách khỏi `loaded`: trang cũ về chỉ vẽ lại điểm đánh dấu, không được cuộn lại tới focusMs hay hủy hình đang vẽ.
+  const [olderPages, setOlderPages] = useState(0)
 
   useEffect(() => {
     const chart = init(host.current!, { styles: 'dark', locale: 'vi-VN', thousandsSeparator: { format: viNumber } })!
@@ -198,7 +213,7 @@ export function KChart(props: KChartProps) {
             if (type === 'init') {
               setState(bars.length ? 'ready' : 'empty')
               setLoaded((n) => n + 1)
-            }
+            } else setOlderPages((n) => n + 1)
           },
           () => {
             if (load !== generation) return
@@ -272,7 +287,7 @@ export function KChart(props: KChartProps) {
           : { name: alert_type === 'WHALE' ? 'whaleMarker' : 'mlMarker', extendData: { text, color } }),
       })),
     )
-  }, [props.alerts, props.period, state, loaded])
+  }, [props.alerts, props.period, state, loaded, olderPages])
 
   // Nón dự báo xuất phát từ nến đã đóng gần nhất, nên vẽ lại mỗi khi có nến đóng.
   useEffect(() => {
