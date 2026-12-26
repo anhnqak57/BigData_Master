@@ -42,7 +42,12 @@ function findRule(user: User, ruleId: string): StoredRule {
   return rule
 }
 
-export function createAccountApi(ctx: MockContext, storage: MockStorage): AccountApi {
+export function createAccountApi(
+  ctx: MockContext,
+  storage: MockStorage,
+  /** Mốc từ đó cặp ở liên tục trong cụm hiện tại của nó. */
+  memberSinceMs: (symbol: string) => number = () => 0,
+): AccountApi {
   const { load, write } = createStore(storage)
 
   function signedIn(doc: Doc): User {
@@ -76,6 +81,8 @@ export function createAccountApi(ctx: MockContext, storage: MockStorage): Accoun
         const symbols = new Set(scopeSymbols(rule.scope, ctx))
         for (const bar of bars) {
           if (!symbols.has(bar.symbol) || bar.window_start_ms < rule.since_ms) continue
+          // Chạy bù không được báo cho phút mà cặp chưa thuộc cụm.
+          if (rule.scope.type === 'cluster' && bar.window_start_ms < memberSinceMs(bar.symbol)) continue
           const alert = evaluateRule(rule, bar, rule.last[bar.symbol])
           if (!alert) continue
           rule.last[bar.symbol] = bar.window_start_ms
