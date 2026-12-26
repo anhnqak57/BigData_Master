@@ -174,7 +174,7 @@ describe('RuleEditor: form', () => {
     await waitFor(() => expect(feed.saveRule).toHaveBeenCalledTimes(1))
     const sent = feed.saveRule.mock.calls[0][0]
     expect(sent.cooldown_minutes).toBe(10)
-    expect([...sent.scope.symbols].sort()).toEqual(['BTCUSDT', 'SOLUSDT'])
+    expect(sent.scope.type === 'symbols' ? [...sent.scope.symbols].sort() : []).toEqual(['BTCUSDT', 'SOLUSDT'])
   })
 
   test('áp dụng cho một cụm coin', async () => {
