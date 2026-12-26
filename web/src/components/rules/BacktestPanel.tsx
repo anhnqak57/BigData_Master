@@ -5,7 +5,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { day, num, signedPct } from '@/lib/format'
 import type { BacktestResult } from '@/lib/types'
 
-export type Trial = { status: 'loading' } | { status: 'error' } | { status: 'done'; result: BacktestResult; input: string }
+export type Trial = { status: 'loading' } | { status: 'error' } | { status: 'done'; result: BacktestResult; input: string; noModel: boolean }
 
 function Stat(props: { label: string; value: string }) {
   return (
@@ -16,10 +16,10 @@ function Stat(props: { label: string; value: string }) {
   )
 }
 
-function Result({ result }: { result: BacktestResult }) {
+function Result({ result, noModel }: { result: BacktestResult; noModel: boolean }) {
   const [horizon, setHorizon] = useState('15')
   const returns = result.returns.find((item) => String(item.horizon) === horizon)
-  if (!result.alerts) return <StateNote>Không có lần báo nào trong 30 ngày.</StateNote>
+  if (!result.alerts) return <StateNote>{noModel ? 'Chưa đánh giá được quy tắc vì chưa có mô hình.' : 'Không có lần báo nào trong 30 ngày.'}</StateNote>
 
   return (
     <>
@@ -58,7 +58,7 @@ export function BacktestPanel(props: { trial: Trial; stale: boolean; onRetry: ()
       {trial.status === 'done' && (
         <>
           {props.stale && <p className="text-xs text-warning">Kết quả của điều kiện trước khi sửa</p>}
-          <Result result={trial.result} />
+          <Result result={trial.result} noModel={trial.noModel} />
         </>
       )}
     </Card>
