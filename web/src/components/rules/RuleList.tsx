@@ -99,6 +99,8 @@ export function RuleList(props: {
                 <Switch
                   aria-label={`Bật quy tắc ${rule.name}`}
                   checked={rule.enabled}
+                  // Rãnh mặc định cùng màu nền dòng đang chọn nên công tắc tắt mất rãnh.
+                  className="dark:data-unchecked:bg-ring/50"
                   onCheckedChange={(enabled) => toggle(rule.rule_id, enabled)}
                 />
                 <DeleteButton rule={rule} onDeleted={props.onDeleted} />
