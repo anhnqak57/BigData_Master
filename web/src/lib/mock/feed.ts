@@ -210,8 +210,18 @@ export function createMockFeed({
 
   // Sinh lịch sử ngay khi tạo; tick đầu tiên chuyển trạng thái sang "live".
   while (currentMinute < floorMinute(Date.now())) closeMinute()
-  // M3 chạy theo ngày (đặc tả 6.2) nên chỉ phân cụm một lần lúc khởi động.
-  if (models) clusters = clusterCoins(new Map([...states].map(([symbol, state]) => [symbol, state.bars])), alerts)
+  // M3 chạy theo ngày (đặc tả 6.2): chỉ dùng nến của ngày UTC hôm trước, nên tải lúc nào trong ngày cũng ra cùng cụm.
+  if (models) {
+    const yesterday = new Map(
+      [...states].map(([symbol, state]) => [
+        symbol,
+        state.bars.filter((bar) => bar.window_start_ms >= todayMs - DAY_MS && bar.window_start_ms < todayMs),
+      ]),
+    )
+    // Cooldown tính lại từ đầu ngày: chuỗi cảnh báo trực tiếp phụ thuộc lúc tải trang.
+    const cooldown = new Map<string, number>()
+    clusters = clusterCoins(yesterday, [...yesterday.values()].flat().flatMap((bar) => evaluate(bar, cooldown)))
+  }
   snapshot = snapshotOf(snapshot.status)
   setInterval(tick, 1000)
   setTimeout(tick, 0)
