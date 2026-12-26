@@ -8,6 +8,8 @@ export const BASELINE_BARS = 60
 export const COOLDOWN_MS = 5 * MINUTE_MS
 export const BUY_RATIO = 0.6
 export const SELL_RATIO = 0.4
+export const ML_THRESHOLD = 0.8
+export const ML_HIGH = 0.95
 
 export type RawBar = Pick<
   Bar,
@@ -24,16 +26,8 @@ const NO_FORECAST = {
   price_forecast_15m_rmse: null,
 }
 
-function mean(values: number[]): number {
-  return values.reduce((sum, value) => sum + value, 0) / values.length
-}
-
-function zScore(value: number, sample: number[]): number {
-  const avg = mean(sample)
-  const std = Math.sqrt(mean(sample.map((x) => (x - avg) ** 2)))
-  // Lịch sử phẳng tuyệt đối thì không có thước đo độ lệch; coi như không lệch thay vì chia cho 0.
-  return std > 0 ? (value - avg) / std : 0
-}
+// Lịch sử phẳng tuyệt đối thì không có thước đo độ lệch; coi như không lệch thay vì chia cho 0.
+const zScore = (value: number, mean: number, variance: number) => (variance > 0 ? (value - mean) / Math.sqrt(variance) : 0)
 
 /**
  * Tính bảng chỉ số cho một nến 1 phút đã đóng.
@@ -42,13 +36,14 @@ function zScore(value: number, sample: number[]): number {
  * Dưới 20 nến lịch sử thì các chỉ số so sánh là null (màn ghi "đang tích lũy dữ liệu").
  */
 export function withMetrics(raw: RawBar, history: Bar[]): Bar {
-  const prev = history.slice(-BASELINE_BARS)
-  const last = prev.at(-1)
-  const return_pct = last ? (raw.close / last.close - 1) * 100 : null
+  const end = history.length
+  const start = Math.max(0, end - BASELINE_BARS)
+  const count = end - start
+  const return_pct = count ? (raw.close / history[end - 1].close - 1) * 100 : null
   const bar: Bar = {
     ...raw,
     taker_buy_ratio: raw.quote_volume > 0 ? raw.taker_buy_quote_volume / raw.quote_volume : 0.5,
-    history_bars: prev.length,
+    history_bars: count,
     return_pct,
     volume_z: null,
     volume_ratio: null,
@@ -60,17 +55,41 @@ export function withMetrics(raw: RawBar, history: Bar[]): Bar {
     ...NO_FORECAST,
     closed: true,
   }
-  if (prev.length < MIN_HISTORY || return_pct === null) return bar
+  if (count < MIN_HISTORY || return_pct === null) return bar
 
-  const returns = prev.flatMap((b) => (b.return_pct === null ? [] : [b.return_pct]))
-  return {
-    ...bar,
-    volume_z: zScore(Math.log(raw.quote_volume), prev.map((b) => Math.log(b.quote_volume))),
-    volume_ratio: raw.quote_volume / mean(prev.map((b) => b.quote_volume)),
-    trade_count_ratio: raw.trade_count / mean(prev.map((b) => b.trade_count)),
-    avg_trade_size_ratio: raw.quote_volume / raw.trade_count / mean(prev.map((b) => b.quote_volume / b.trade_count)),
-    return_z: returns.length > 1 ? zScore(return_pct, returns) : null,
+  // Vòng lặp theo chỉ số, không tạo mảng tạm: hàm này chạy cho hàng trăm nghìn nến của 30 ngày.
+  let volume = 0
+  let trades = 0
+  let size = 0
+  let logs = 0
+  let returns = 0
+  let returnCount = 0
+  for (let i = start; i < end; i++) {
+    const past = history[i]
+    volume += past.quote_volume
+    trades += past.trade_count
+    size += past.quote_volume / past.trade_count
+    logs += Math.log(past.quote_volume)
+    if (past.return_pct !== null) {
+      returns += past.return_pct
+      returnCount++
+    }
   }
+  const logMean = logs / count
+  const returnMean = returns / returnCount
+  let logSquares = 0
+  let returnSquares = 0
+  for (let i = start; i < end; i++) {
+    const past = history[i]
+    logSquares += (Math.log(past.quote_volume) - logMean) ** 2
+    if (past.return_pct !== null) returnSquares += (past.return_pct - returnMean) ** 2
+  }
+  bar.volume_z = zScore(Math.log(raw.quote_volume), logMean, logSquares / count)
+  bar.volume_ratio = raw.quote_volume / (volume / count)
+  bar.trade_count_ratio = raw.trade_count / (trades / count)
+  bar.avg_trade_size_ratio = raw.quote_volume / raw.trade_count / (size / count)
+  bar.return_z = returnCount > 1 ? zScore(return_pct, returnMean, returnSquares / returnCount) : null
+  return bar
 }
 
 function severity(z: number): Severity {
@@ -98,7 +117,13 @@ function spikeKind(bar: Bar): SpikeKind {
 export function evaluate(bar: Bar, lastAlertMs: Map<string, number>): Alert[] {
   if (!bar.closed) return []
   const alerts: Alert[] = []
-  const emit = (alert_type: Alert['alert_type'], z: number, kind?: SpikeKind) => {
+  const emit = (
+    alert_type: Alert['alert_type'],
+    level: Severity,
+    side: Direction,
+    kind?: SpikeKind,
+    extra?: Record<string, number>,
+  ) => {
     const key = `${alert_type}|${bar.symbol}`
     const last = lastAlertMs.get(key)
     // Cooldown tính theo thời điểm sự kiện trên sàn, không theo lúc xử lý (luật bất biến 6).
@@ -109,8 +134,8 @@ export function evaluate(bar: Bar, lastAlertMs: Map<string, number>): Alert[] {
       alert_type,
       symbol: bar.symbol,
       event_time_ms: bar.window_start_ms,
-      severity: severity(z),
-      direction: direction(bar),
+      severity: level,
+      direction: side,
       kind,
       metrics: {
         volume_z: bar.volume_z ?? 0,
@@ -124,11 +149,18 @@ export function evaluate(bar: Bar, lastAlertMs: Map<string, number>): Alert[] {
         quote_volume: bar.quote_volume,
         trade_count: bar.trade_count,
         taker_buy_ratio: bar.taker_buy_ratio,
+        ...extra,
       },
     })
   }
-  if (bar.volume_z !== null && bar.volume_z >= Z_THRESHOLD) emit('VOLUME_SPIKE', bar.volume_z, spikeKind(bar))
-  if (bar.return_z !== null && Math.abs(bar.return_z) >= Z_THRESHOLD) emit('PRICE_SPIKE', bar.return_z)
+  if (bar.volume_z !== null && bar.volume_z >= Z_THRESHOLD)
+    emit('VOLUME_SPIKE', severity(bar.volume_z), direction(bar), spikeKind(bar))
+  if (bar.return_z !== null && Math.abs(bar.return_z) >= Z_THRESHOLD)
+    emit('PRICE_SPIKE', severity(bar.return_z), direction(bar))
+  const score = bar.anomaly_score
+  if (score !== null && score >= ML_THRESHOLD)
+    // M1 chỉ nói nến bất thường, không nói mua hay bán.
+    emit('ML_PUMP_DUMP', score >= ML_HIGH ? 'high' : 'medium', 'mixed', undefined, { anomaly_score: score })
   return alerts
 }
 
