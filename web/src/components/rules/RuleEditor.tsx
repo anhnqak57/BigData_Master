@@ -7,9 +7,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { feed } from '@/lib/feed'
 import { CLUSTER_VI } from '@/lib/format'
 import { parseDecimal, validateDraft } from '@/lib/rules'
-import { FeedError, type ClusterId, type RuleDraft, type RuleScope, type UserRule } from '@/lib/types'
+import { FeedError, type ClusterId, type RuleDraft, type RuleMetric, type RuleScope, type UserRule } from '@/lib/types'
 import { BacktestPanel, type Trial } from './BacktestPanel'
 import { ConditionRow, type ConditionForm } from './ConditionRow'
+
+const MODEL_METRICS: RuleMetric[] = ['anomaly_score', 'up_prob_15m', 'volume_forecast', 'volume_vs_forecast', 'price_forecast_15m']
 
 export interface RuleEditorProps {
   rule: UserRule | null
@@ -68,7 +70,10 @@ export function RuleEditor({ rule, initial, onSaved }: RuleEditorProps) {
     if (!check()) return
     setTrial({ status: 'loading' })
     try {
-      setTrial({ status: 'done', result: await feed.backtestRule(draft), input })
+      const result = await feed.backtestRule(draft)
+      const usesModel = draft.scope.type === 'cluster' || draft.conditions.some(({ metric }) => MODEL_METRICS.includes(metric))
+      const noModel = usesModel && !result.alerts && (await feed.getModels()).length === 0
+      setTrial({ status: 'done', result, input, noModel })
     } catch {
       setTrial({ status: 'error' })
     }
