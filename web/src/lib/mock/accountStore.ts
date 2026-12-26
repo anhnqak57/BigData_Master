@@ -52,6 +52,29 @@ const isUser = (user: unknown): user is User =>
   isListOf(user.alerts, (alert) => isObject(alert.metrics)) &&
   isListOf(user.charts, (chart) => Array.isArray(chart.drawings))
 
+const isNumber = (value: unknown) => typeof value === 'number'
+const isCondition = ({ metric, op, value }: Record<string, unknown>) =>
+  typeof metric === 'string' && typeof op === 'string' && isNumber(value)
+const isDrawing = (drawing: unknown) =>
+  isObject(drawing) && typeof drawing.tool === 'string' &&
+  isListOf(drawing.points, (point) => isNumber(point.timestamp) && isNumber(point.value))
+const isIndicator = (value: unknown) =>
+  isObject(value) && typeof value.on === 'boolean' && Array.isArray(value.params) && value.params.every(isNumber)
+
+/** Bỏ riêng từng mục hỏng bên trong một tài khoản đọc được, để nó không tới màn. */
+const withoutDamaged = (user: User): User => ({
+  ...user,
+  rules: user.rules.filter((rule) => isListOf(rule.conditions, isCondition)),
+  alerts: user.alerts.filter((alert) => Object.values(alert.metrics).every(isNumber)),
+  charts: user.charts.map((chart) => ({
+    ...chart,
+    drawings: chart.drawings.filter(isDrawing),
+    indicators: isObject(chart.indicators)
+      ? Object.fromEntries(Object.entries(chart.indicators).filter(([, value]) => isIndicator(value)))
+      : null,
+  })),
+})
+
 export function createStore(storage: MockStorage) {
   let cache: { raw: string | null; doc: Doc } | undefined
 
@@ -64,7 +87,7 @@ export function createStore(storage: MockStorage) {
       if (cache && cache.raw === raw) return cache.doc
       const parsed = JSON.parse(raw ?? 'null') as Doc | null
       // Tài khoản sai dạng bị bỏ qua, các tài khoản lành vẫn dùng được.
-      if (Array.isArray(parsed?.users)) doc = { session: parsed.session, users: parsed.users.filter(isUser) }
+      if (Array.isArray(parsed?.users)) doc = { session: parsed.session, users: parsed.users.filter(isUser).map(withoutDamaged) }
     } catch {
       // Nội dung không đọc được thì coi như chưa có tài khoản.
     }
