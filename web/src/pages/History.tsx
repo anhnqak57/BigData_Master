@@ -35,8 +35,9 @@ function Filter(props: { label: string; value: string; options: string[][]; onCh
 
 /** Ba trạng thái của một khối: có dữ liệu, lỗi, đang tải. */
 function Loaded<T>({ state, children }: { state: Async<T>; children: (data: T) => React.ReactNode }) {
-  if (state.data !== undefined) return children(state.data)
+  // Xét lỗi trước: useAsync vẫn giữ dữ liệu cũ khi lần tải gần nhất hỏng.
   if (state.error) return <StateNote onRetry={state.reload}>Không tải được dữ liệu.</StateNote>
+  if (state.data !== undefined) return children(state.data)
   return <StateNote>Đang tải…</StateNote>
 }
 
@@ -55,12 +56,16 @@ function HistoryData({ range, symbol, direction }: { range: string; symbol: stri
     }
   }
   const stats = useAsync(() => feed.getSpikeStats(query(), -new Date().getTimezoneOffset()), [closed_ms])
-  const events = useAsync(() => feed.getSpikeEvents(query(), { offset: page * PAGE_SIZE, limit: PAGE_SIZE }), [closed_ms, page])
+  // Số trang đi cùng kết quả, để trong lúc tải trang mới không ghi số của nó trên các dòng cũ.
+  const events = useAsync(
+    async () => ({ ...(await feed.getSpikeEvents(query(), { offset: page * PAGE_SIZE, limit: PAGE_SIZE })), page }),
+    [closed_ms, page],
+  )
   const none = <StateNote>Không có đột biến nào khớp bộ lọc.</StateNote>
 
   return (
     <>
-      {stats.data && (
+      {stats.data && !stats.error && (
         <p className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
           <span className="font-mono text-sm text-foreground">{num(stats.data.total)} đột biến</span>
           <span>Dữ liệu từ {day(stats.data.data_from_ms)} đến {day(stats.data.data_to_ms)}</span>
@@ -81,7 +86,7 @@ function HistoryData({ range, symbol, direction }: { range: string; symbol: stri
       </div>
 
       <div className="flex flex-wrap gap-4">
-        {stats.data ? (
+        {stats.data && !stats.error ? (
           <ReturnCard groups={stats.data.returns} />
         ) : (
           <Card title="Biến động giá sau đột biến" className="min-w-[480px] flex-1">
@@ -93,14 +98,14 @@ function HistoryData({ range, symbol, direction }: { range: string; symbol: stri
 
       <Card title="Sự kiện gần nhất" className="shrink-0">
         <Loaded state={events}>
-          {({ total, events: rows }) =>
+          {({ total, events: rows, page: shown }) =>
             total === 0 ? (
               none
             ) : (
               <>
                 <EventTable events={rows} />
                 <div className="flex items-center justify-end gap-3 text-xs text-muted-foreground">
-                  <span>Trang {num(page + 1)} / {num(Math.ceil(total / PAGE_SIZE))}</span>
+                  <span>Trang {num(shown + 1)} / {num(Math.ceil(total / PAGE_SIZE))}</span>
                   <Button variant="secondary" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
                     Trang trước
                   </Button>
