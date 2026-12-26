@@ -194,7 +194,8 @@ export function KChart(props: KChartProps) {
             }
           },
           () => {
-            callback([], false)
+            // Tải hỏng không phải là hết dữ liệu: giữ cờ `forward` để lần kéo sau tải lại trang cũ.
+            callback([], { forward: type === 'forward', backward: false })
             if (type === 'init') setState('error')
           },
         )
