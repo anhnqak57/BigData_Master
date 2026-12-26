@@ -146,6 +146,8 @@ export function KChart(props: KChartProps) {
   const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading')
   const [loaded, setLoaded] = useState(0)
   const [closedAt, setClosedAt] = useState(0)
+  // Tách khỏi `loaded`: trang cũ về chỉ vẽ lại điểm đánh dấu, không được cuộn lại tới focusMs hay hủy hình đang vẽ.
+  const [olderPages, setOlderPages] = useState(0)
 
   useEffect(() => {
     const chart = init(host.current!, { styles: 'dark', locale: 'vi-VN', thousandsSeparator: { format: viNumber } })!
@@ -198,7 +200,7 @@ export function KChart(props: KChartProps) {
             if (type === 'init') {
               setState(bars.length ? 'ready' : 'empty')
               setLoaded((n) => n + 1)
-            }
+            } else setOlderPages((n) => n + 1)
           },
           () => {
             if (load !== generation) return
@@ -272,7 +274,7 @@ export function KChart(props: KChartProps) {
           : { name: alert_type === 'WHALE' ? 'whaleMarker' : 'mlMarker', extendData: { text, color } }),
       })),
     )
-  }, [props.alerts, props.period, state, loaded])
+  }, [props.alerts, props.period, state, loaded, olderPages])
 
   // Nón dự báo xuất phát từ nến đã đóng gần nhất, nên vẽ lại mỗi khi có nến đóng.
   useEffect(() => {
