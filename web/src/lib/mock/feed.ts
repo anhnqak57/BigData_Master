@@ -55,6 +55,25 @@ function runningBar(state: SymbolState, fraction: number): Bar {
   }
 }
 
+/** Cảnh báo mặc định của một phút đã đóng, kể cả cá voi; `lastAlertMs` giữ cooldown. */
+function alertsOf(bar: Bar, whale: Minute['whale'], lastAlertMs: Map<string, number>): Alert[] {
+  const alerts = evaluate(bar, lastAlertMs)
+  const whaleKey = `WHALE|${bar.symbol}`
+  if (whale && bar.window_start_ms - (lastAlertMs.get(whaleKey) ?? -Infinity) >= COOLDOWN_MS) {
+    lastAlertMs.set(whaleKey, bar.window_start_ms)
+    alerts.push({
+      alert_id: `${whaleKey}|${bar.window_start_ms}`,
+      alert_type: 'WHALE',
+      symbol: bar.symbol,
+      event_time_ms: bar.window_start_ms,
+      severity: whale.quote >= 2 * WHALE_THRESHOLD ? 'high' : 'medium',
+      direction: whale.buy ? 'buy' : 'sell',
+      metrics: { quote_quantity: whale.quote, vwap: bar.close, threshold: WHALE_THRESHOLD },
+    })
+  }
+  return alerts
+}
+
 export function createMockFeed({
   models = true,
   storage = localStorage,
@@ -78,13 +97,20 @@ export function createMockFeed({
   }
 
   /** Nến đã đóng trong [fromMs, toMs) kèm 60 nến mồi đứng trước; `source` dừng ngay tại `toMs`. */
-  function replay(source: Generator<Minute, never>, fromMs: number, toMs: number): Bar[] {
+  function replay(
+    source: Generator<Minute, never>,
+    fromMs: number,
+    toMs: number,
+    whales?: Map<number, Minute['whale']>,
+  ): Bar[] {
     // Thêm một phút để cả 60 nến mồi đều có return_pct.
     const warmMs = fromMs - (BASELINE_BARS + 1) * MINUTE_MS
     const bars: Bar[] = []
     for (let ms = seriesStartMs; ms < toMs; ms += MINUTE_MS) {
       const minute = source.next().value
-      if (ms >= warmMs) bars.push(closedBar(minute, bars))
+      if (ms < warmMs) continue
+      bars.push(closedBar(minute, bars))
+      if (minute.whale) whales?.set(ms, minute.whale)
     }
     return bars.slice(1)
   }
@@ -92,9 +118,10 @@ export function createMockFeed({
   for (const pair of PAIRS) {
     const [symbol, price] = pair
     const source = series(pair, seriesStartMs)
-    const warm = replay(source, liveStartMs, liveStartMs)
-    // Mồi cooldown để cảnh báo đầu cửa sổ không lặp lại cảnh báo ngay trước đó.
-    for (const bar of warm) evaluate(bar, lastAlertMs)
+    // Sinh 120 nến, mồi cooldown bằng 60 nến sau: chúng đã đủ lịch sử nên ra cùng z-score với kho.
+    const whales = new Map<number, Minute['whale']>()
+    const warm = replay(source, liveStartMs - BASELINE_BARS * MINUTE_MS, liveStartMs, whales).slice(BASELINE_BARS)
+    for (const bar of warm) alertsOf(bar, whales.get(bar.window_start_ms), lastAlertMs)
     const meta = { symbol, price_precision: precisionOf(price) }
     states.set(symbol, { meta, source, warm, bars: [], next: source.next().value })
   }
@@ -175,20 +202,7 @@ export function createMockFeed({
       state.bars.push(bar)
       closedBars.push(bar)
 
-      const fresh = evaluate(bar, lastAlertMs)
-      const whaleKey = `WHALE|${bar.symbol}`
-      if (whale && bar.window_start_ms - (lastAlertMs.get(whaleKey) ?? -Infinity) >= COOLDOWN_MS) {
-        lastAlertMs.set(whaleKey, bar.window_start_ms)
-        fresh.push({
-          alert_id: `${whaleKey}|${bar.window_start_ms}`,
-          alert_type: 'WHALE',
-          symbol: bar.symbol,
-          event_time_ms: bar.window_start_ms,
-          severity: whale.quote >= 2 * WHALE_THRESHOLD ? 'high' : 'medium',
-          direction: whale.buy ? 'buy' : 'sell',
-          metrics: { quote_quantity: whale.quote, vwap: bar.close, threshold: WHALE_THRESHOLD },
-        })
-      }
+      const fresh = alertsOf(bar, whale, lastAlertMs)
       if (fresh.length) alerts = [...fresh, ...alerts]
 
       for (const sub of barListeners) {
