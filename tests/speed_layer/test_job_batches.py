@@ -1,5 +1,7 @@
 from dataclasses import replace
 
+import pytest
+
 from speed_layer.alerts import CooldownGate
 from speed_layer.anomaly import RedisBarHistory
 from speed_layer.config import Settings
@@ -82,6 +84,7 @@ def test_bars_processor_emits_features_for_every_closed_bar(spark, redis_client)
     spike = by_minute[21]
     assert spike["volume_z"] >= 3 and spike["volume_ratio"] > 10 and spike["history_bars"] == 21
     assert spike["trade_count"] == 3 and spike["high"] >= spike["close"] >= spike["low"]
+    assert spike["base_volume"] == pytest.approx(150.0) and spike["taker_buy_quote_volume"] == pytest.approx(spike["quote_volume"])
     assert spike["window_start"] == alerts.alerts[0]["event_time"]
     # Chỗ cho mô hình (nhóm C) có sẵn trong hợp đồng, hiện để trống.
     for name in ("anomaly_score", "up_prob_15m", "volume_forecast", "volume_vs_forecast",

@@ -228,7 +228,8 @@ là `null` khi chưa có mô hình tương ứng hoặc nến chưa đủ lịch
 
 ```json
 {"id":"BTCUSDT|1797387180000","symbol":"BTCUSDT","window_start":"...","window_start_ms":1797387180000,
- "open":..,"high":..,"low":..,"close":..,"quote_volume":..,"trade_count":..,"taker_buy_ratio":..,
+ "open":..,"high":..,"low":..,"close":..,"base_volume":..,"quote_volume":..,"trade_count":..,
+ "taker_buy_quote_volume":..,"taker_buy_ratio":..,
  "return_pct":..,"log_quote_volume":..,"history_bars":60,"hour_of_day":2,
  "volume_z":..,"return_z":..,"volume_ratio":..,"trade_count_ratio":..,"avg_trade_size_ratio":..,
  "quote_volume_lag_1":..,"...":"lag 1..5 của quote_volume và return_pct",

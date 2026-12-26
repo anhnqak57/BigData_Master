@@ -25,8 +25,9 @@ from .sinks import kafka_json_sink
 
 LOG = logging.getLogger("speed_layer")
 
-_BAR_COLUMNS = ("symbol", "open", "high", "low", "close", "quote_volume", "trade_count",
-                "taker_buy_ratio")
+# Đủ các trường của đối tượng "Nến 1 phút" ở đặc tả 4.2, để bản ghi nến đã chốt tự đứng được.
+_BAR_COLUMNS = ("symbol", "open", "high", "low", "close", "base_volume", "quote_volume", "trade_count",
+                "taker_buy_quote_volume", "taker_buy_ratio")
 
 
 class BarsProcessor:

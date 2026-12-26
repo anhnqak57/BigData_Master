@@ -99,7 +99,8 @@ biểu đồ. Các chỉ số so sánh là `null` khi chưa đủ `SPIKE_MIN_HIS
 ```json
 {"id":"BTCUSDT|1797387180000","symbol":"BTCUSDT","window_start":"2026-12-16T02:13:00.000+00:00",
  "window_start_ms":1797387180000,"open":44500.1,"high":44520.0,"low":44490.3,"close":44513.2,
- "quote_volume":3650000.0,"trade_count":812,"taker_buy_ratio":0.72,
+ "base_volume":82.0,"quote_volume":3650000.0,"trade_count":812,"taker_buy_quote_volume":2628000.0,
+ "taker_buy_ratio":0.72,
  "return_pct":0.03,"log_quote_volume":15.1,"history_bars":60,
  "volume_z":6.2,"return_z":0.4,"volume_ratio":6.7,"trade_count_ratio":1.3,"avg_trade_size_ratio":5.1,
  "hour_of_day":2,"quote_volume_lag_1":540000.0,"...":"lag 1..5 của quote_volume và return_pct",
