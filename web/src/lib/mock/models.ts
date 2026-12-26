@@ -39,7 +39,7 @@ export function scoreBar(bar: Bar, history: Bar[]): void {
   bar.price_forecast_15m_rmse = (bar.close * swing) / 100
 }
 
-/** RMSE của M4b tính theo % giá để so chung được giữa các cặp. */
+/** RMSE của M4a tính trên log khối lượng, của M4b theo % giá, để so chung được giữa các cặp. */
 export function modelRegistry(trained_at_ms: number): ModelInfo[] {
   const version = new Date(trained_at_ms).toISOString().slice(0, 10)
   const model = (id: ModelInfo['id'], metrics: ModelInfo['metrics'], baseline_rmse: number | null = null) =>
@@ -48,7 +48,7 @@ export function modelRegistry(trained_at_ms: number): ModelInfo[] {
     model('m1_anomaly', { auc: 0.87 }),
     model('m2_up_15m', { auc: 0.55, accuracy: 0.53 }),
     model('m3_clusters', { silhouette: 0.46 }),
-    model('m4a_volume', { rmse: 96_400 }, 128_700),
+    model('m4a_volume', { rmse: 0.38 }, 0.52),
     // M4b cố ý chưa hơn "giá không đổi" để màn có dịp báo điều đó (đặc tả 9.2).
     model('m4b_price', { rmse: 0.43 }, 0.41),
   ]
