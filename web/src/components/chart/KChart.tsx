@@ -1,9 +1,10 @@
 // Biểu đồ nến của W-CHT-01, bọc KLineCharts. Mọi dữ liệu lấy qua feed; component không tự tính chỉ số nghiệp vụ.
-import { dispose, init, registerIndicator, registerLocale, type Chart, type KLineData, type Period as KPeriod } from 'klinecharts'
-import { useEffect, useRef, useState } from 'react'
+import { dispose, init, registerIndicator, registerLocale, type Chart, type KLineData, type OverlayEvent, type Period as KPeriod } from 'klinecharts'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { StateNote } from '@/components/parts'
 import { feed } from '@/lib/feed'
-import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type Period } from '@/lib/types'
+import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type Drawing, type DrawingTool, type Period } from '@/lib/types'
+import { fromOverlay, toOverlay } from './drawings'
 import { forecastPoints } from './layers'
 import { INDICATORS, type IndicatorConfig } from './indicators'
 import { alertMarkers } from './markers'
@@ -11,6 +12,9 @@ import { alertMarkers } from './markers'
 const PAGE = 1500
 const ALERT_GROUP = 'alerts'
 const FORECAST_GROUP = 'forecast'
+const DRAWING_GROUP = 'drawings'
+// Hình đang vẽ ở nhóm riêng, để vẽ lại các hình đã lưu không hủy nó.
+const PENDING_GROUP = 'drawing-pending'
 const UP = '#22c55e'
 const DOWN = '#ef4444'
 const MUTED = '#a1a1aa'
@@ -88,6 +92,32 @@ function applyIndicators(chart: Chart, config: IndicatorConfig, period: Period):
   }
 }
 
+// removeOverlay cũng gọi onRemoved, nên phải phân biệt việc tự dọn với người dùng xóa hình.
+let redrawing = false
+
+function removeQuietly(chart: Chart, groupId: string): void {
+  redrawing = true
+  chart.removeOverlay({ groupId })
+  redrawing = false
+}
+
+function drawingEvents(latest: RefObject<KChartProps>) {
+  return {
+    onPressedMoveEnd: ({ overlay }: OverlayEvent<unknown>) => {
+      const moved = fromOverlay(overlay)
+      const { drawings, onDrawingsChange } = latest.current
+      if (moved) onDrawingsChange(drawings.map((drawing) => (drawing.id === moved.id ? moved : drawing)))
+    },
+    onRemoved: ({ overlay }: OverlayEvent<unknown>) => {
+      if (redrawing) return
+      const { drawings, onDrawingsChange, onToolDone } = latest.current
+      // Không có trong danh sách nghĩa là người dùng bỏ hình đang vẽ dở.
+      if (drawings.some((drawing) => drawing.id === overlay.id)) onDrawingsChange(drawings.filter((drawing) => drawing.id !== overlay.id))
+      else onToolDone()
+    },
+  }
+}
+
 export interface KChartProps {
   symbol: string
   pricePrecision: number
@@ -98,6 +128,11 @@ export interface KChartProps {
   /** Thời điểm cần đưa vào giữa màn, ví dụ khi mở từ một cảnh báo. */
   focusMs: number | null
   onSelectTime: (windowStartMs: number) => void
+  drawings: Drawing[]
+  /** Công cụ đang dùng; null là chế độ chọn. */
+  tool: DrawingTool | null
+  onDrawingsChange: (drawings: Drawing[]) => void
+  onToolDone: () => void
 }
 
 export function KChart(props: KChartProps) {
@@ -175,7 +210,8 @@ export function KChart(props: KChartProps) {
 
     chart.subscribeAction('onCandleBarClick', (data) => {
       const timestamp = (data as { data?: { current?: KLineData } } | undefined)?.data?.current?.timestamp
-      if (typeof timestamp === 'number') latest.current.onSelectTime(timestamp)
+      // Đang vẽ thì cú bấm là đặt điểm, không phải chọn nến.
+      if (typeof timestamp === 'number' && !latest.current.tool) latest.current.onSelectTime(timestamp)
     })
 
     const observer = new ResizeObserver(() => chart.resize())
@@ -183,7 +219,9 @@ export function KChart(props: KChartProps) {
     return () => {
       observer.disconnect()
       unsubscribe()
+      redrawing = true
       dispose(chart)
+      redrawing = false
       chartRef.current = null
     }
   }, [])
@@ -243,6 +281,38 @@ export function KChart(props: KChartProps) {
       points: [from, to, { timestamp: to.timestamp, value: low }, { timestamp: to.timestamp, value: high }],
     })
   }, [props.period, state, loaded, closedAt])
+
+  // Dọn hình đang vẽ (effect dưới) chạy trước khi vẽ lại danh sách đã lưu, nên hình vừa vẽ xong giữ được id.
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart || state !== 'ready') return
+    removeQuietly(chart, DRAWING_GROUP)
+    chart.createOverlay(
+      props.drawings.map((drawing) => ({ ...toOverlay(drawing), groupId: DRAWING_GROUP, paneId: 'candle_pane', ...drawingEvents(latest) })),
+    )
+  }, [props.drawings, state])
+
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart || !props.tool || state !== 'ready') return
+    chart.createOverlay({
+      name: props.tool,
+      groupId: PENDING_GROUP,
+      paneId: 'candle_pane',
+      ...drawingEvents(latest),
+      onDrawEnd: ({ overlay }) => {
+        const { drawings, onDrawingsChange, onToolDone } = latest.current
+        // KLineCharts cho bấm sang khung phụ; giá trị ở đó không phải giá nên bỏ hình.
+        const drawn = overlay.paneId === 'candle_pane' ? fromOverlay(overlay) : null
+        if (drawn) onDrawingsChange([...drawings, drawn])
+        onToolDone()
+      },
+    })
+    return () => {
+      // Khi rời màn, biểu đồ đã bị hủy trước.
+      if (chartRef.current) removeQuietly(chartRef.current, PENDING_GROUP)
+    }
+  }, [props.tool, state, loaded])
 
   useEffect(() => {
     if (state === 'ready' && props.focusMs !== null) chartRef.current?.scrollToTimestamp(props.focusMs + 20 * PERIOD_MINUTES[props.period] * MINUTE_MS)

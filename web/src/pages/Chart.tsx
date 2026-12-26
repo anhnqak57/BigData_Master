@@ -2,6 +2,7 @@
 import { cn } from 'cn'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { DrawingToolbar } from '@/components/chart/DrawingToolbar'
 import { EventCard } from '@/components/chart/EventCard'
 import { IndicatorDialog } from '@/components/chart/IndicatorDialog'
 import { defaultIndicatorConfig, type IndicatorConfig } from '@/components/chart/indicators'
@@ -15,14 +16,57 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { feed, useFeed, type SymbolMeta } from '@/lib/feed'
 import { compactUsdt, num, signedPct } from '@/lib/format'
-import { MINUTE_MS, PERIOD_MINUTES, type Period } from '@/lib/types'
+import { MINUTE_MS, PERIOD_MINUTES, type ChartSettings, type Drawing, type DrawingTool, type Period } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
 
 const PERIODS = Object.keys(PERIOD_MINUTES) as Period[]
 const DEFAULT_SYMBOL = 'BTCUSDT'
 
-// Khách không có tài khoản nên chỉ báo chỉ giữ trong bộ nhớ: còn khi đổi màn, mất khi tải lại trang (đặc tả 2.1).
-let savedIndicators = defaultIndicatorConfig()
+// Khách không có tài khoản nên chỉ báo và bản vẽ chỉ giữ trong bộ nhớ: còn khi đổi màn, mất khi tải lại trang (đặc tả 2.1).
+let guestIndicators = defaultIndicatorConfig()
+const guestDrawings = new Map<string, Drawing[]>()
+const NO_DRAWINGS: Drawing[] = []
+
+type Settings = { drawings: Drawing[]; indicators: IndicatorConfig }
+
+/** Bản vẽ và chỉ báo của một cặp: theo tài khoản khi đã đăng nhập, trong bộ nhớ khi là khách. */
+function useChartSettings(symbol: string, signedIn: boolean) {
+  const stored = useAsync<ChartSettings | null>(async () => (signedIn ? feed.getChartSettings(symbol) : null), [symbol, signedIn])
+  const [edited, setEdited] = useState<Settings | null>(null)
+  const [saveFailed, setSaveFailed] = useState(false)
+  const loaded = useMemo<Settings | null>(() => {
+    const data = signedIn ? stored.data : { drawings: guestDrawings.get(symbol) ?? NO_DRAWINGS, indicators: guestIndicators }
+    // Trộn với mặc định để chỉ báo thêm sau này không làm hỏng cấu hình đã lưu.
+    return data ? { drawings: data.drawings, indicators: { ...defaultIndicatorConfig(), ...data.indicators } } : null
+  }, [signedIn, stored.data, symbol])
+  const current = edited ?? loaded
+
+  const change = (patch: Partial<Settings>) => {
+    // Chưa tải xong thì không lưu, nếu không sẽ ghi đè dữ liệu đã có.
+    if (!current) return
+    const next = { ...current, ...patch }
+    setEdited(next)
+    if (signedIn) {
+      feed.saveChartSettings(symbol, next).then(
+        () => setSaveFailed(false),
+        () => setSaveFailed(true),
+      )
+    } else {
+      guestDrawings.set(symbol, next.drawings)
+      guestIndicators = next.indicators
+    }
+  }
+
+  return {
+    ready: current !== null,
+    drawings: current?.drawings ?? NO_DRAWINGS,
+    indicators: current?.indicators ?? guestIndicators,
+    loadFailed: current === null && stored.error,
+    saveFailed,
+    reload: stored.reload,
+    change,
+  }
+}
 
 function LivePrice({ meta, changePct }: { meta: SymbolMeta; changePct: number | undefined }) {
   const [last, setLast] = useState<number>()
@@ -64,9 +108,11 @@ function LegendItem({ color, label }: { color: string; label: string }) {
 function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null }) {
   const { symbol } = meta
   const navigate = useNavigate()
-  const { alerts, closed_ms } = useFeed()
+  const { alerts, closed_ms, session } = useFeed()
+  const signedIn = session !== null
   const [period, setPeriod] = useState<Period>('1m')
-  const [indicators, setIndicators] = useState<IndicatorConfig>(savedIndicators)
+  const settings = useChartSettings(symbol, signedIn)
+  const [tool, setTool] = useState<DrawingTool | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const ticker = useAsync(() => feed.getTicker(symbol), [symbol, closed_ms])
 
@@ -107,7 +153,7 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
           <Stat label="Thấp 24h" value={ticker.data ? num(ticker.data.low_24h, meta.price_precision) : '—'} />
           <Stat label="KL 24h (USDT)" value={ticker.data ? compactUsdt(ticker.data.quote_volume_24h) : '—'} />
         </div>
-        <Button variant="secondary" onClick={() => setDialogOpen(true)}>
+        <Button variant="secondary" disabled={!settings.ready} onClick={() => setDialogOpen(true)}>
           Chỉ báo
         </Button>
       </div>
@@ -139,15 +185,42 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
               Nến cuối đang chạy, chưa đóng
             </span>
           </header>
-          <KChart
-            symbol={symbol}
-            pricePrecision={meta.price_precision}
-            period={period}
-            indicators={indicators}
-            alerts={own}
-            focusMs={focusMs}
-            onSelectTime={selectCandle}
-          />
+          {settings.loadFailed && (
+            <StateNote className="flex-none border-b py-2" onRetry={settings.reload}>
+              Không tải được bản vẽ và chỉ báo đã lưu.
+            </StateNote>
+          )}
+          {settings.saveFailed && (
+            <p role="alert" className="border-b px-3 py-1.5 text-xs text-destructive">
+              Chưa lưu được bản vẽ và chỉ báo.
+            </p>
+          )}
+          <div className="flex min-h-0 flex-1">
+            <DrawingToolbar
+              tool={tool}
+              disabled={!settings.ready}
+              onPick={setTool}
+              onClear={() => {
+                setTool(null)
+                settings.change({ drawings: [] })
+              }}
+            />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <KChart
+                symbol={symbol}
+                pricePrecision={meta.price_precision}
+                period={period}
+                indicators={settings.indicators}
+                alerts={own}
+                focusMs={focusMs}
+                onSelectTime={selectCandle}
+                drawings={settings.drawings}
+                tool={tool}
+                onDrawingsChange={(drawings) => settings.change({ drawings })}
+                onToolDone={() => setTool(null)}
+              />
+            </div>
+          </div>
         </section>
 
         <aside className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
@@ -160,17 +233,16 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
       <IndicatorDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
-        value={indicators}
-        onApply={(config) => {
-          savedIndicators = config
-          setIndicators(config)
-        }}
+        value={settings.indicators}
+        persisted={signedIn}
+        onApply={(indicators) => settings.change({ indicators })}
       />
     </>
   )
 }
 
 export function ChartPage() {
+  const username = useFeed().session?.username
   const { symbol = DEFAULT_SYMBOL } = useParams()
   const [search] = useSearchParams()
   const meta = feed.symbols().find((item) => item.symbol === symbol)
@@ -184,6 +256,6 @@ export function ChartPage() {
       </StateNote>
     )
   }
-  // Đổi cặp hoặc mở một sự kiện khác là một lượt xem mới: dựng lại để bỏ lựa chọn và vị trí cuộn cũ.
-  return <ChartView key={`${symbol}|${focusMs}`} meta={meta} focusMs={focusMs} />
+  // Đổi cặp, mở một sự kiện khác hoặc đổi tài khoản là một lượt xem mới: dựng lại để bỏ lựa chọn và vị trí cuộn cũ.
+  return <ChartView key={`${symbol}|${focusMs}|${username ?? ''}`} meta={meta} focusMs={focusMs} />
 }
