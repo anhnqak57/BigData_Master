@@ -35,6 +35,23 @@ export interface Doc {
   users: User[]
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+const isListOf = (value: unknown, valid: (item: Record<string, unknown>) => boolean) =>
+  Array.isArray(value) && value.every((item) => isObject(item) && valid(item))
+
+/** Chỉ kiểm các trường mà thiếu thì nguồn giả lập hoặc màn sẽ ném lỗi. */
+const isUser = (user: unknown): user is User =>
+  isObject(user) &&
+  typeof user.username === 'string' &&
+  isObject(user.password) &&
+  typeof user.password.salt === 'string' &&
+  typeof user.password.hash === 'string' &&
+  isListOf(user.rules, (rule) =>
+    isObject(rule.last) && isListOf(rule.conditions, () => true) &&
+    isObject(rule.scope) && (rule.scope.type === 'cluster' || Array.isArray(rule.scope.symbols))) &&
+  isListOf(user.alerts, (alert) => isObject(alert.metrics)) &&
+  isListOf(user.charts, (chart) => Array.isArray(chart.drawings))
+
 export function createStore(storage: MockStorage) {
   let cache: { raw: string | null; doc: Doc } | undefined
 
@@ -46,7 +63,8 @@ export function createStore(storage: MockStorage) {
       raw = storage.getItem(KEY)
       if (cache && cache.raw === raw) return cache.doc
       const parsed = JSON.parse(raw ?? 'null') as Doc | null
-      if (Array.isArray(parsed?.users)) doc = parsed
+      // Tài khoản sai dạng bị bỏ qua, các tài khoản lành vẫn dùng được.
+      if (Array.isArray(parsed?.users)) doc = { session: parsed.session, users: parsed.users.filter(isUser) }
     } catch {
       // Nội dung không đọc được thì coi như chưa có tài khoản.
     }
