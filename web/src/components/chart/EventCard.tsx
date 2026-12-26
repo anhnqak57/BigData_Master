@@ -1,9 +1,36 @@
 // W-CHT-03 Chi tiết sự kiện: chỉ số của nến 1 phút đang được chọn.
 import { Card, KeyValueRow, SeverityBadge, StateNote } from '@/components/parts'
 import { feed } from '@/lib/feed'
-import { alertLabel, dayTime, DIRECTION_TEXT, num } from '@/lib/format'
-import { MINUTE_MS, type Alert } from '@/lib/types'
+import { alertLabel, dayTime, DIRECTION_TEXT, num, signedPct } from '@/lib/format'
+import { MINUTE_MS, type Alert, type SpikeKind } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
+
+/** H2: giá đã đi đâu sau các đột biến cùng cặp, hướng và kiểu trước sự kiện này. */
+function SimilarSpikes({ alert, kind }: { alert: Alert; kind: SpikeKind }) {
+  const similar = useAsync(
+    () => feed.getSimilarSpikes({ symbol: alert.symbol, direction: alert.direction, kind, before_ms: alert.event_time_ms }),
+    [alert.alert_id],
+  )
+  if (similar.data === undefined) {
+    return similar.error ? (
+      <StateNote onRetry={similar.reload}>Không tải được thống kê đột biến tương tự.</StateNote>
+    ) : (
+      <StateNote>Đang tải…</StateNote>
+    )
+  }
+  const main = similar.data.find((item) => item.horizon === 15)
+  let text = 'Chưa có lần đột biến tương tự nào trước đây.'
+  if (main && similar.data.some((item) => item.count > 0)) {
+    const mean = (value: number | null) => (value === null ? '—' : signedPct(value, 1))
+    const others = similar.data
+      .filter((item) => item !== main)
+      .map((item) => `sau ${item.horizon} phút ${mean(item.mean_pct)}`)
+      .join(', ')
+    const few = main.count < 5 ? ' (ít dữ liệu)' : ''
+    text = `Đột biến tương tự trước đây (${num(main.count)} lần): sau 15 phút giá trung bình ${mean(main.mean_pct)}; ${others}${few}.`
+  }
+  return <p className="border-t pt-2 text-xs text-muted-foreground">{text}</p>
+}
 
 export function EventCard(props: { symbol: string; selectedMs: number | null; alert: Alert | undefined; closedMs: number }) {
   const { symbol, selectedMs } = props
@@ -46,13 +73,21 @@ export function EventCard(props: { symbol: string; selectedMs: number | null; al
           value={props.alert ? alertLabel(props.alert) : 'Không có cảnh báo'}
           tone={props.alert ? ratioTone : 'text-muted-foreground'}
         />
+        <KeyValueRow
+          label="Điểm bất thường (M1)"
+          // Nến đang chạy hoặc thiếu lịch sử cũng không có điểm, dù đã có mô hình.
+          value={b.anomaly_score !== null ? num(b.anomaly_score, 2) : b.closed && b.volume_z !== null ? 'chưa có mô hình' : '—'}
+        />
         {props.alert && (
           <div className="flex items-center justify-between border-t py-1.5 text-xs">
             <span className="text-muted-foreground">Mức độ</span>
             <SeverityBadge level={props.alert.severity} />
           </div>
         )}
-        <p className="border-t pt-2 text-xs text-muted-foreground">Chưa có thống kê các lần đột biến tương tự trong quá khứ.</p>
+        {props.alert?.alert_type === 'VOLUME_SPIKE' && props.alert.kind && (
+          // Khóa theo cảnh báo để không hiện số liệu của sự kiện vừa rời đi.
+          <SimilarSpikes key={props.alert.alert_id} alert={props.alert} kind={props.alert.kind} />
+        )}
       </div>
     )
   }

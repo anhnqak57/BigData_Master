@@ -1,8 +1,10 @@
 // W-HIS-01 Lịch sử và thống kê đột biến.
 import { useState } from 'react'
 import { EventTable } from '@/components/history/EventTable'
+import { ReturnCard } from '@/components/history/ReturnCard'
 import { HeatLegend, SpikeHeatmap } from '@/components/history/SpikeHeatmap'
 import { SymbolBars } from '@/components/history/SymbolBars'
+import { VolumeProfileCard } from '@/components/history/VolumeProfileCard'
 import { Card, StateNote } from '@/components/parts'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -76,6 +78,17 @@ function HistoryData({ range, symbol, direction }: { range: string; symbol: stri
         <Card title="Số đột biến theo cặp" className="max-h-72 w-[380px]">
           <Loaded state={stats}>{(data) => (data.total ? <SymbolBars rows={data.by_symbol} /> : none)}</Loaded>
         </Card>
+      </div>
+
+      <div className="flex flex-wrap gap-4">
+        {stats.data ? (
+          <ReturnCard groups={stats.data.returns} />
+        ) : (
+          <Card title="Biến động giá sau đột biến" className="min-w-[480px] flex-1">
+            <Loaded state={stats}>{() => null}</Loaded>
+          </Card>
+        )}
+        <VolumeProfileCard symbol={symbol === ALL ? 'BTCUSDT' : symbol} />
       </div>
 
       <Card title="Sự kiện gần nhất" className="shrink-0">
