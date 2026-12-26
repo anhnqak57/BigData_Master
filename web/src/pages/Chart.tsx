@@ -251,7 +251,13 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
 
         <aside className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
           <ModelCard symbol={symbol} closedMs={closed_ms} />
-          <EventCard symbol={symbol} selectedMs={selectedMs} alert={selectedAlert} closedMs={closed_ms} />
+          <EventCard
+            symbol={symbol}
+            selectedMs={selectedMs}
+            alert={selectedAlert}
+            closedMs={closed_ms}
+            history={history.data ? undefined : history}
+          />
           <WhaleCard symbol={symbol} whales={whales} />
         </aside>
       </div>

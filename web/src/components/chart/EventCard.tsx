@@ -32,7 +32,14 @@ function SimilarSpikes({ alert, kind }: { alert: Alert; kind: SpikeKind }) {
   return <p className="border-t pt-2 text-xs text-muted-foreground">{text}</p>
 }
 
-export function EventCard(props: { symbol: string; selectedMs: number | null; alert: Alert | undefined; closedMs: number }) {
+export function EventCard(props: {
+  symbol: string
+  selectedMs: number | null
+  alert: Alert | undefined
+  closedMs: number
+  /** Lịch sử đột biến cũ khi chưa tải được lần nào: lúc đó chưa thể nói là phút này không có cảnh báo. */
+  history?: { error: boolean; reload: () => void }
+}) {
   const { symbol, selectedMs } = props
   const bar = useAsync(
     async () => {
@@ -53,6 +60,8 @@ export function EventCard(props: { symbol: string; selectedMs: number | null; al
   else {
     const ratioTone = props.alert ? DIRECTION_TEXT[props.alert.direction] : undefined
     const times = (value: number | null) => (value === null ? '—' : `gấp ${num(value, 1)} lần`)
+    const unknown = props.alert ? undefined : props.history
+    const none = !unknown ? 'Không có cảnh báo' : unknown.error ? 'Chưa biết' : 'Đang tải…'
     body = (
       <div className="flex flex-col">
         {!b.closed && <p className="pb-2 text-xs text-warning">Nến đang chạy. Chỉ số so sánh có sau khi nến đóng.</p>}
@@ -70,10 +79,11 @@ export function EventCard(props: { symbol: string; selectedMs: number | null; al
         <KeyValueRow label="Số lệnh" value={`${num(b.trade_count)}${b.trade_count_ratio === null ? '' : ` · ${times(b.trade_count_ratio)}`}`} />
         <KeyValueRow
           label="Hướng · Kiểu"
-          value={props.alert ? alertLabel(props.alert) : 'Không có cảnh báo'}
+          value={props.alert ? alertLabel(props.alert) : none}
           tone={props.alert ? ratioTone : 'text-muted-foreground'}
         />
         {props.alert && props.alert.alert_type !== 'VOLUME_SPIKE' && <p className="pb-1.5 text-right text-xs text-muted-foreground">{alertDetail(props.alert)}</p>}
+        {unknown?.error && <StateNote onRetry={unknown.reload}>Không tải được lịch sử đột biến.</StateNote>}
         <KeyValueRow
           label="Điểm bất thường (M1)"
           // Nến đang chạy hoặc thiếu lịch sử cũng không có điểm, dù đã có mô hình.
