@@ -1,4 +1,4 @@
-import type { Alert, Direction, Severity, SpikeKind } from './types'
+import type { Alert, ClusterId, Direction, Severity, SpikeKind } from './types'
 
 const numberFormats = new Map<number, Intl.NumberFormat>()
 
@@ -30,9 +30,10 @@ const clockSeconds = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute:
 export const time = (ms: number): string => clock.format(ms)
 
 /** Ngày và giờ, cho nơi sự kiện có thể thuộc hôm trước: "25/12 02:16". */
-export function dayTime(ms: number): string {
+export const dayTime = (ms: number): string => `${day(ms)} ${clock.format(ms)}`
+export function day(ms: number): string {
   const date = new Date(ms)
-  return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')} ${clock.format(ms)}`
+  return `${String(date.getDate()).padStart(2, '0')}/${String(date.getMonth() + 1).padStart(2, '0')}`
 }
 export const timeSeconds = (ms: number): string => clockSeconds.format(ms)
 
@@ -40,6 +41,7 @@ export const DIRECTION_VI: Record<Direction, string> = { buy: 'Mua', sell: 'Bán
 /** Lớp màu chữ theo hướng: xanh mua, đỏ bán (D11). */
 export const DIRECTION_TEXT: Record<Direction, string> = { buy: 'text-up', sell: 'text-down', mixed: 'text-muted-foreground' }
 export const KIND_VI: Record<SpikeKind, string> = { large_orders: 'Lệnh lớn', crowd: 'Đám đông' }
+export const CLUSTER_VI: Record<ClusterId, string> = { stable: 'Ổn định', medium: 'Trung bình', volatile: 'Biến động mạnh' }
 // Tên mức độ theo đặc tả 5.1.
 export const SEVERITY_VI: Record<Severity, string> = { medium: 'Vừa', high: 'Cao' }
 

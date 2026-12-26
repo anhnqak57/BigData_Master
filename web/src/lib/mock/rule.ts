@@ -14,6 +14,16 @@ export type RawBar = Pick<
   'symbol' | 'window_start_ms' | 'open' | 'high' | 'low' | 'close' | 'quote_volume' | 'trade_count' | 'taker_buy_quote_volume'
 >
 
+// Chỉ mô hình M4 mới điền được; nến chưa chấm và nến gộp để null.
+const NO_FORECAST = {
+  volume_forecast: null,
+  volume_forecast_low: null,
+  volume_forecast_high: null,
+  volume_vs_forecast: null,
+  price_forecast_15m: null,
+  price_forecast_15m_rmse: null,
+}
+
 function mean(values: number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length
 }
@@ -47,6 +57,7 @@ export function withMetrics(raw: RawBar, history: Bar[]): Bar {
     return_z: null,
     anomaly_score: null,
     up_prob_15m: null,
+    ...NO_FORECAST,
     closed: true,
   }
   if (prev.length < MIN_HISTORY || return_pct === null) return bar
@@ -148,6 +159,7 @@ export function aggregate(bars: Bar[], minutes: number): Bar[] {
         return_z: null,
         anomaly_score: null,
         up_prob_15m: null,
+        ...NO_FORECAST,
       })
       continue
     }
