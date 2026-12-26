@@ -105,8 +105,21 @@ function drawingEvents(latest: RefObject<KChartProps>) {
   return {
     onPressedMoveEnd: ({ overlay }: OverlayEvent<unknown>) => {
       const moved = fromOverlay(overlay)
-      const { drawings, onDrawingsChange } = latest.current
-      if (moved) onDrawingsChange(drawings.map((drawing) => (drawing.id === moved.id ? moved : drawing)))
+      if (!moved) return
+      const { drawings, onDrawingsChange, period } = latest.current
+      const step = PERIOD_MINUTES[period] * MINUTE_MS
+      const candle = (timestamp: number) => Math.floor(timestamp / step)
+      onDrawingsChange(
+        drawings.map((drawing) => {
+          if (drawing.id !== moved.id) return drawing
+          // KLineCharts tính lại thời gian từ chỉ số nến nên đưa về đầu nến; điểm còn ở nến cũ thì giữ mốc đã lưu.
+          const points = moved.points.map((point, i) => {
+            const before = drawing.points[i]?.timestamp
+            return before !== undefined && candle(before) === candle(point.timestamp) ? { ...point, timestamp: before } : point
+          })
+          return { ...moved, points }
+        }),
+      )
     },
     onRemoved: ({ overlay }: OverlayEvent<unknown>) => {
       if (redrawing) return
