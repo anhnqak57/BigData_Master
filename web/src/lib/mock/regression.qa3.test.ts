@@ -12,6 +12,8 @@ const ENABLED_AT = Date.UTC(2026, 11, 20, 9, 0, 30)
 const BEFORE_MIDNIGHT = Date.UTC(2026, 11, 20, 23, 50, 30)
 const AFTER_MIDNIGHT = Date.UTC(2026, 11, 21, 0, 10, 30)
 const JOINED = 'ADAUSDT'
+// Thuộc cụm "medium" ở cả hai ngày.
+const STAYED = 'AVAXUSDT'
 const CLUSTER: RuleScope = { type: 'cluster', cluster: 'medium' }
 
 /** Chạy đồng hồ giả cho tới khi lời gọi trả lời. */
@@ -111,5 +113,28 @@ describe('QA3-1: quy tắc theo cụm qua nửa đêm UTC', { timeout: 120_000 }
         .map((a) => a.event_time_ms)
     expect(times('Theo cặp').length).toBeGreaterThan(0)
     expect(times('Theo cụm')).toEqual(times('Theo cặp'))
+  })
+
+  test('cặp ở lại trong cụm được chạy bù cả những giờ trước nửa đêm', async () => {
+    const closedAt = Date.UTC(2026, 11, 20, 20, 0, 30)
+    const midnight = Date.UTC(2026, 11, 21)
+    const lastEvening = (feed: Feed) =>
+      keys(
+        feed
+          .getSnapshot()
+          .my_alerts.filter((a) => a.symbol === STAYED && a.event_time_ms >= closedAt && a.event_time_ms < midnight),
+      )
+
+    const open = await setUp()
+    for (let ms = ENABLED_AT; ms < AFTER_MIDNIGHT; ) await runUntil((ms = Math.min(AFTER_MIDNIGHT, ms + 3_600_000)))
+    const uninterrupted = lastEvening(open.feed)
+
+    const closed = await setUp()
+    // Trang còn mở tới 20:00 rồi mới đóng.
+    openAt(closedAt, closed.storage)
+    const reopened = lastEvening(openAt(AFTER_MIDNIGHT, closed.storage))
+
+    expect(uninterrupted.length).toBeGreaterThan(0)
+    expect(reopened).toEqual(uninterrupted)
   })
 })
