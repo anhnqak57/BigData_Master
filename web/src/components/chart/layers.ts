@@ -1,5 +1,5 @@
 // Các lớp kết quả mô hình và cá voi trên biểu đồ nến: hình đánh dấu, nón giá dự báo, dải khối lượng dự kiến.
-import { registerIndicator, registerOverlay, type KLineData, type OverlayFigure } from 'klinecharts'
+import { registerIndicator, registerOverlay, type IndicatorTooltipData, type KLineData, type OverlayFigure } from 'klinecharts'
 import { MINUTE_MS, type Bar } from '@/lib/types'
 
 export const FORECAST_COLOR = '#f59e0b'
@@ -86,6 +86,9 @@ registerIndicator<Band>({
       const { volume_forecast_low: low, volume_forecast: mid, volume_forecast_high: high } = bar as unknown as Bar
       return low === null || mid === null || high === null ? {} : { low, mid, high }
     }),
+  // Không trả legends thì KLineCharts tự in "n/a" cho nến chưa có dự báo.
+  createTooltipDataSource: ({ indicator, crosshair }) =>
+    (indicator.result[crosshair.dataIndex!]?.mid === undefined ? { legends: [] } : {}) as Partial<IndicatorTooltipData> as IndicatorTooltipData,
   // Tô nền giữa hai cạnh; trả false để KLineCharts vẫn vẽ ba đường.
   draw: ({ ctx, chart, indicator, xAxis, yAxis }) => {
     const { from, to } = chart.getVisibleRange()
