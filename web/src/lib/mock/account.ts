@@ -70,6 +70,7 @@ export function createAccountApi(ctx: MockContext, storage: MockStorage): Accoun
     const doc = load()
     let changed = false
     for (const user of doc.users) {
+      const fresh: RuleAlert[] = []
       for (const rule of user.rules) {
         if (!rule.enabled || !include(rule)) continue
         const symbols = new Set(scopeSymbols(rule.scope, ctx))
@@ -78,11 +79,14 @@ export function createAccountApi(ctx: MockContext, storage: MockStorage): Accoun
           const alert = evaluateRule(rule, bar, rule.last[bar.symbol])
           if (!alert) continue
           rule.last[bar.symbol] = bar.window_start_ms
-          // shortcut: chỉ giữ 500 cảnh báo mỗi tài khoản vì hạn mức localStorage; bỏ khi có Backend web.
-          user.alerts = [alert, ...user.alerts].slice(0, MAX_ALERTS)
-          changed = true
+          fresh.push(alert)
         }
       }
+      if (!fresh.length) continue
+      // Xếp và cắt sau khi gộp: thứ tự đánh giá là theo quy tắc, không theo thời gian.
+      // shortcut: chỉ giữ 500 cảnh báo mỗi tài khoản vì hạn mức localStorage; bỏ khi có Backend web.
+      user.alerts = [...fresh, ...user.alerts].sort((a, b) => b.event_time_ms - a.event_time_ms).slice(0, MAX_ALERTS)
+      changed = true
     }
     if (!changed) return
     try {
