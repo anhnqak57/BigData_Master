@@ -63,3 +63,21 @@ export function StateNote(props: { children: ReactNode; onRetry?: () => void; cl
     </div>
   )
 }
+
+/** Ô nhập có nhãn. Ô bên trong phải mang `id` trùng `htmlFor`. */
+export function Field(props: { label: string; htmlFor: string; error?: string | null; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={props.htmlFor} className="text-xs font-medium">
+        {props.label}
+      </label>
+      {props.children}
+      {props.hint && <p className="text-xs text-muted-foreground">{props.hint}</p>}
+      {props.error && (
+        <p role="alert" className="text-xs text-destructive">
+          {props.error}
+        </p>
+      )}
+    </div>
+  )
+}
