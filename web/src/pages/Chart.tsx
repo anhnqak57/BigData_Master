@@ -149,12 +149,14 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
   // Đột biến khối lượng được ưu tiên; phút không có thì hiện cảnh báo loại khác để khớp nơi người dùng bấm vào.
   const inMinute = (alert: Alert) => selectedMs !== null && alert.event_time_ms >= selectedMs && alert.event_time_ms < selectedMs + MINUTE_MS
   const selectedAlert = spikes.find(inMinute) ?? own.find(inMinute)
+  const otherAlerts = own.filter((alert) => alert !== selectedAlert && inMinute(alert))
   const models = useAsync(() => feed.getModels(), [closed_ms])
 
   const selectCandle = (windowStartMs: number) => {
     // Nến gộp chứa nhiều phút: ưu tiên phút có cảnh báo, không thì lấy phút đầu của nến.
     const end = windowStartMs + PERIOD_MINUTES[period] * MINUTE_MS
-    const inside = spikes.find((alert) => alert.event_time_ms >= windowStartMs && alert.event_time_ms < end)
+    const within = (alert: Alert) => alert.event_time_ms >= windowStartMs && alert.event_time_ms < end
+    const inside = spikes.find(within) ?? own.find(within)
     setPicked(inside?.event_time_ms ?? windowStartMs)
   }
 
@@ -251,7 +253,14 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
 
         <aside className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
           <ModelCard symbol={symbol} closedMs={closed_ms} />
-          <EventCard symbol={symbol} selectedMs={selectedMs} alert={selectedAlert} closedMs={closed_ms} />
+          <EventCard
+            symbol={symbol}
+            selectedMs={selectedMs}
+            alert={selectedAlert}
+            others={otherAlerts}
+            closedMs={closed_ms}
+            history={history.data ? undefined : history}
+          />
           <WhaleCard symbol={symbol} whales={whales} />
         </aside>
       </div>
