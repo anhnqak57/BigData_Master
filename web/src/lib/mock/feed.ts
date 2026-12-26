@@ -1,6 +1,9 @@
 // Nguồn dữ liệu giả lập cho đợt 1 (đặc tả 11.5): sinh nến 1 phút cho 16 cặp ngay trong trình duyệt,
 // đóng vai Speed (bảng chỉ số, cảnh báo) cho tới khi có Backend web. Không phải dữ liệu thị trường.
 import type { Feed, Snapshot, SymbolMeta } from '../feed'
+import { createAccountApi, type MockStorage } from './account'
+import { createHistoryApi } from './history'
+import { later, type MockContext } from './shared'
 import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type Overview, type Period, type Ticker } from '../types'
 import { aggregate, evaluate, withMetrics, type RawBar } from './rule'
 
@@ -108,7 +111,7 @@ function runningBar(state: SymbolState, fraction: number): Bar {
   }
 }
 
-export function createMockFeed(): Feed {
+export function createMockFeed({ storage = localStorage }: { models?: boolean; storage?: MockStorage } = {}): Feed {
   const states = new Map<string, SymbolState>()
   const lastAlertMs = new Map<string, number>()
   const listeners = new Set<() => void>()
@@ -121,13 +124,42 @@ export function createMockFeed(): Feed {
     states.set(symbol, { ...seed, bars: [], ...nextTarget(seed, currentMinute) })
   }
 
-  let snapshot: Snapshot = { status: { state: 'connecting', last_event_ms: null }, alerts, closed_ms: currentMinute }
+  const liveStartMs = currentMinute
+  const stateOf = (symbol: string): SymbolState => {
+    const state = states.get(symbol)
+    if (!state) throw new Error(`Không có cặp ${symbol}`)
+    return state
+  }
+  const ctx: MockContext = {
+    symbols: () => [...states.values()].map((state) => state.meta),
+    closedMs: () => currentMinute - MINUTE_MS,
+    // Chưa có kho lưu trữ: khoảng [archiveStartMs, liveStartMs) rỗng.
+    archiveStartMs: liveStartMs,
+    liveStartMs,
+    archive: () => [],
+    live: (symbol) => stateOf(symbol).bars,
+    alerts: () => alerts,
+    clusters: () => [],
+    publish: () => publish(snapshot.status),
+  }
+  const account = createAccountApi(ctx, storage)
+
+  const snapshotOf = (status: Snapshot['status']): Snapshot => ({
+    status,
+    alerts,
+    closed_ms: ctx.closedMs(),
+    session: account.session(),
+    my_alerts: account.myAlerts(),
+  })
+  let snapshot = snapshotOf({ state: 'connecting', last_event_ms: null })
 
   function closeMinute(): void {
+    const closedBars: Bar[] = []
     for (const state of states.values()) {
       const bar = withMetrics(state.target, state.bars)
+      // shortcut: không cắt nến cũ vì live() hứa giữ từ liveStartMs; cắt khi một tab cần chạy nhiều ngày.
       state.bars.push(bar)
-      if (state.bars.length > HISTORY_MINUTES + 60) state.bars.shift()
+      closedBars.push(bar)
 
       const fresh = evaluate(bar, lastAlertMs)
       if (state.whale) {
@@ -155,6 +187,7 @@ export function createMockFeed(): Feed {
       Object.assign(state, nextTarget(state, currentMinute + MINUTE_MS))
     }
     currentMinute += MINUTE_MS
+    account.onMinuteClosed(closedBars)
   }
 
   function withRunning(state: SymbolState, period: Period, now: number): Bar[] {
@@ -163,7 +196,7 @@ export function createMockFeed(): Feed {
   }
 
   function publish(status: Snapshot['status']): void {
-    snapshot = { status, alerts, closed_ms: currentMinute - MINUTE_MS }
+    snapshot = snapshotOf(status)
     for (const listener of listeners) listener()
   }
 
@@ -190,34 +223,21 @@ export function createMockFeed(): Feed {
 
   // Sinh lịch sử ngay khi tạo; tick đầu tiên chuyển trạng thái sang "live".
   while (currentMinute < floorMinute(Date.now())) closeMinute()
-  snapshot = { ...snapshot, alerts, closed_ms: currentMinute - MINUTE_MS }
+  snapshot = snapshotOf(snapshot.status)
   setInterval(tick, 1000)
   setTimeout(tick, 0)
 
-  const stateOf = (symbol: string): SymbolState => {
-    const state = states.get(symbol)
-    if (!state) throw new Error(`Không có cặp ${symbol}`)
-    return state
-  }
-  // Trả lời không đồng bộ như một lời gọi mạng, để màn luôn đi qua trạng thái đang tải.
-  const later = <T>(compute: () => T): Promise<T> =>
-    new Promise((resolve, reject) =>
-      setTimeout(() => {
-        try {
-          resolve(compute())
-        } catch (error) {
-          reject(error)
-        }
-      }, 150),
-    )
-
   return {
+    ...createHistoryApi(ctx),
+    ...account,
+    getModels: () => later(() => []),
+    getClusters: () => later(ctx.clusters),
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     getSnapshot: () => snapshot,
-    symbols: () => [...states.values()].map((state) => state.meta),
+    symbols: ctx.symbols,
     getBars: (symbol, period, { before, limit = 1500 } = {}) =>
       later(() => {
         const bars = withRunning(stateOf(symbol), period, Date.now())
@@ -251,6 +271,7 @@ export function createMockFeed(): Feed {
           alerts_today: count(midnight, now),
           // So với hôm qua tính đến cùng giờ, để hai con số cùng độ dài thời gian.
           alerts_yesterday: count(midnight - DAY_MS, now - DAY_MS),
+          spikes_today: count(midnight, now, 'VOLUME_SPIKE'),
           hottest,
           quote_volume_24h: volume(now - DAY_MS, now),
           quote_volume_prev_24h: volume(now - 2 * DAY_MS, now - DAY_MS),

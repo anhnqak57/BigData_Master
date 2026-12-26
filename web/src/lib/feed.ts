@@ -2,7 +2,11 @@
 // Hiện chỉ có nguồn giả lập; khi có Backend web thì thay bằng bản gọi API ở dòng cuối file.
 import { useSyncExternalStore } from 'react'
 import { createMockFeed } from './mock/feed'
-import type { Alert, Bar, FeedStatus, Overview, Period, Ticker } from './types'
+import type {
+  AccountInfo, Alert, BacktestResult, Bar, ChartSettings, CoinCluster, Direction, FeedStatus, ModelInfo, Overview, Period,
+  ReturnDistribution, RuleAlert, RuleDraft, Session, SpikeKind, SpikePage, SpikeQuery, SpikeStats, Ticker, UserRule,
+  VolumeBaselineHour,
+} from './types'
 
 export interface SymbolMeta {
   symbol: string
@@ -15,6 +19,9 @@ export interface Snapshot {
   alerts: Alert[]
   /** Phút mở của nến 1 phút đã đóng gần nhất; đổi mỗi phút, dùng để tải lại số liệu theo phút. */
   closed_ms: number
+  session: Session | null
+  /** Cảnh báo từ quy tắc của người đang đăng nhập, mới nhất đứng đầu; rỗng với khách. */
+  my_alerts: RuleAlert[]
 }
 
 export interface Feed {
@@ -29,9 +36,32 @@ export interface Feed {
   getMarket(minutes: number): Promise<Record<string, Bar[]>>
   getOverview(): Promise<Overview>
   getTicker(symbol: string): Promise<Ticker>
+  /** Các phiên bản đang dùng; rỗng khi chưa có mô hình. */
+  getModels(): Promise<ModelInfo[]>
+  getClusters(): Promise<CoinCluster[]>
+  /** `utcOffsetMinutes` là múi giờ để chia thứ và giờ, ví dụ 420 cho UTC+7. */
+  getSpikeStats(query: SpikeQuery, utcOffsetMinutes: number): Promise<SpikeStats>
+  getSpikeEvents(query: SpikeQuery, page: { offset: number; limit: number }): Promise<SpikePage>
+  /** Diễn biến giá sau các đột biến cùng cặp, hướng và kiểu trong 30 ngày trước `before_ms`. */
+  getSimilarSpikes(target: { symbol: string; direction: Direction; kind: SpikeKind; before_ms: number }): Promise<ReturnDistribution[]>
+  getVolumeBaseline(symbol: string): Promise<VolumeBaselineHour[]>
+  signUp(username: string, password: string): Promise<Session>
+  signIn(username: string, password: string): Promise<Session>
+  signOut(): Promise<void>
+  // Từ đây xuống, cùng changePassword, reject bằng FeedError('unauthenticated') khi chưa đăng nhập.
+  changePassword(current: string, next: string): Promise<void>
+  getAccount(): Promise<AccountInfo>
+  getRules(): Promise<UserRule[]>
+  /** Không có `ruleId` thì tạo mới ở trạng thái đang tắt. Sửa thì giữ trạng thái bật, tắt. */
+  saveRule(draft: RuleDraft, ruleId?: string): Promise<UserRule>
+  setRuleEnabled(ruleId: string, enabled: boolean): Promise<UserRule>
+  deleteRule(ruleId: string): Promise<void>
+  backtestRule(draft: RuleDraft): Promise<BacktestResult>
+  getChartSettings(symbol: string): Promise<ChartSettings>
+  saveChartSettings(symbol: string, settings: ChartSettings): Promise<void>
 }
 
-export const feed: Feed = createMockFeed()
+export const feed: Feed = createMockFeed({ models: !new URLSearchParams(location.search).has('no-models') })
 
 /** true khi màn đang chạy bằng dữ liệu giả lập; thanh trên hiện nhãn để không ai nhầm với thị trường thật. */
 export const IS_MOCK = true
