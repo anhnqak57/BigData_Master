@@ -151,6 +151,14 @@ Hợp đồng với batch layer:
 | Nạp lại | Mỗi `ML_RELOAD_SECONDS` Speed quét thư mục; có phiên bản mới thì dùng từ batch kế tiếp. Mỗi bản ghi nến ghi `model_versions` đã chấm nó |
 | Mô hình lỗi | Mô hình không nạp được hoặc chấm điểm lỗi (ví dụ thiếu cột) thì Speed ghi lỗi vào log, để trống trường mô hình và vẫn phát cảnh báo theo luật; thử nạp lại ở chu kỳ kế tiếp. Cảnh báo theo luật không phụ thuộc batch layer |
 
+Chưa có mô hình thật thì tạo bốn mô hình mẫu đúng hợp đồng để kiểm đường chấm điểm đầu cuối
+(mô hình học quy luật đơn giản trên dữ liệu ngẫu nhiên, không dùng cho người dùng cuối):
+
+```bash
+python -m speed_layer.tools.sample_models ./models
+ML_MODEL_DIR=./models python -m speed_layer
+```
+
 M4a dự báo khối lượng của chính nến vừa chốt từ các nến trước (lag) và giờ trong ngày, nên
 `volume_vs_forecast` có ngay khi nến đóng mà không cần giữ trạng thái giữa hai nến.
 Nến chưa đủ 20 nến lịch sử không được chấm (thiếu z-score).
