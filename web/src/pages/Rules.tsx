@@ -45,7 +45,7 @@ export function Rules() {
   return (
     <div className="grid min-h-0 flex-1 grid-cols-[400px_1fr] gap-4">
       <Card title="Quy tắc của tôi" actions={<TemplateDialog onPick={create} />}>
-        {rules ? (
+        {rules && !error ? (
           <RuleList
             rules={rules}
             selectedId={editing?.rule?.rule_id}
