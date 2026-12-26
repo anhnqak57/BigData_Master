@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { feed, useFeed, type SymbolMeta } from '@/lib/feed'
 import { compactUsdt, num, signedPct } from '@/lib/format'
-import { MINUTE_MS, PERIOD_MINUTES, type ChartSettings, type Drawing, type DrawingTool, type Period } from '@/lib/types'
+import { MINUTE_MS, PERIOD_MINUTES, type Alert, type ChartSettings, type Drawing, type DrawingTool, type Period } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
 
 const PERIODS = Object.keys(PERIOD_MINUTES) as Period[]
@@ -116,7 +116,30 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
   const [dialogOpen, setDialogOpen] = useState(false)
   const ticker = useAsync(() => feed.getTicker(symbol), [symbol, closed_ms])
 
-  const own = useMemo(() => alerts.filter((alert) => alert.symbol === symbol), [alerts, symbol])
+  // Cảnh báo trực tiếp chỉ giữ 48 giờ còn nến có 30 ngày, nên đột biến cũ hơn phải đọc từ lịch sử.
+  const history = useAsync(
+    () => feed.getSpikeEvents({ symbol, from_ms: 0, to_ms: closed_ms + MINUTE_MS }, { offset: 0, limit: Number.MAX_SAFE_INTEGER }),
+    [symbol, closed_ms],
+  )
+  const own = useMemo(() => {
+    const live = alerts.filter((alert) => alert.symbol === symbol)
+    const ids = new Set(live.map((alert) => alert.alert_id))
+    const older = (history.data?.events ?? [])
+      .map((event): Alert => ({
+        alert_id: `VOLUME_SPIKE|${event.symbol}|${event.window_start_ms}`,
+        alert_type: 'VOLUME_SPIKE',
+        symbol: event.symbol,
+        event_time_ms: event.window_start_ms,
+        severity: event.severity,
+        direction: event.direction,
+        kind: event.kind,
+        metrics: { volume_z: event.volume_z, quote_volume: event.quote_volume },
+      }))
+      // Cửa sổ trực tiếp có ở cả hai nguồn.
+      .filter((alert) => !ids.has(alert.alert_id))
+    // Cả hai nguồn đều mới nhất đứng đầu, và lịch sử chỉ thêm những lần cũ hơn.
+    return [...live, ...older]
+  }, [alerts, history.data, symbol])
   const spikes = own.filter((alert) => alert.alert_type === 'VOLUME_SPIKE')
   const whales = own.filter((alert) => alert.alert_type === 'WHALE').slice(0, 6)
 
