@@ -125,7 +125,8 @@ Bốn query chạy trong cùng một SparkSession, mỗi query có checkpoint ri
 
 Theo mỗi `(symbol, window)`: `open`, `high`, `low`, `close` (open/close lấy theo `trade_id`
 nhỏ nhất/lớn nhất trong cửa sổ), `base_volume`, `quote_volume`, `trade_count`,
-`vwap = quote_volume / base_volume`, `taker_buy_base_volume`, `taker_buy_ratio`.
+`vwap = quote_volume / base_volume`, `taker_buy_base_volume`, `taker_buy_quote_volume`,
+`taker_buy_ratio = taker_buy_quote_volume / quote_volume` (theo giá trị USDT, đặc tả 8.2).
 Chế độ `update` để dashboard thấy nến đang chạy; bản ghi sau ghi đè bản ghi trước cùng `id`.
 
 ### 6.2 Đột biến giá/khối lượng (Q2)
@@ -136,7 +137,8 @@ Với mỗi nến 1 phút đã chốt của một cặp, công thức theo chư�
 - Lấy tối đa `SPIKE_HISTORY_BARS` (mặc định 60) nến trước đó trong Redis. "Mức thường" của một
   đại lượng là trung bình của nó trên các nến này. Cần ít nhất `SPIKE_MIN_HISTORY` (mặc định 20)
   nến mới tính các chỉ số so sánh; chưa đủ thì các chỉ số đó là `null`.
-- `return_pct = (close - open) / open * 100`; `volume_z` là z-score của `ln(quote_volume)` và
+- `return_pct = (close - close nến liền trước) / close nến liền trước * 100` (đặc tả 8.2; nến đầu tiên của
+  cặp là `null`); `volume_z` là z-score của `ln(quote_volume)` và
   `return_z` là z-score của `return_pct` so với lịch sử (độ lệch chuẩn tổng thể; bằng 0 thì `null`).
 - `volume_ratio = quote_volume / mức thường`; `trade_count_ratio = trade_count / mức thường`;
   `avg_trade_size_ratio = (quote_volume / trade_count) / mức thường`.
@@ -144,12 +146,12 @@ Với mỗi nến 1 phút đã chốt của một cặp, công thức theo chư�
   (`id = symbol|mốc mở nến`), kể cả khi không có cảnh báo: đây là đầu vào của quy tắc người dùng
   và biểu đồ ở backend web.
 - `VOLUME_SPIKE` khi `volume_z` ≥ `SPIKE_Z_THRESHOLD` (mặc định 3.0), kèm:
-  - hướng `direction`: `buy` khi `taker_buy_ratio` ≥ `SPIKE_BUY_RATIO` (0.6) và `close > open`;
-    `sell` khi `taker_buy_ratio` ≤ `SPIKE_SELL_RATIO` (0.4) và `close < open`; còn lại `mixed`;
+  - hướng `direction`: `buy` khi `taker_buy_ratio` ≥ `SPIKE_BUY_RATIO` (0.6) và `return_pct > 0`;
+    `sell` khi `taker_buy_ratio` ≤ `SPIKE_SELL_RATIO` (0.4) và `return_pct < 0`; còn lại `mixed`;
   - kiểu `kind`: `large_orders` khi `avg_trade_size_ratio` ≥ `trade_count_ratio`, ngược lại `crowd`.
 - `PRICE_SPIKE` khi |`return_z`| ≥ ngưỡng, kèm hướng `up`/`down`.
 - Lịch sử Redis là sorted set `{REDIS_KEY_PREFIX}:bars:{symbol}`, score = mốc mở nến, member là
-  `"{mốc}:{quote_volume}:{trade_count}:{return_pct}"`. Ghi lại cùng nến không tạo bản trùng.
+  `"{mốc}:{quote_volume}:{trade_count}:{close}:{return_pct}"`. Ghi lại cùng nến không tạo bản trùng.
 - Mỗi batch đọc lịch sử trước nến sớm nhất của batch. Chỉ sau khi xử lý xong mới xóa các nến cũ hơn
   nến cũ nhất đã đọc. Nhờ vậy khi Spark chạy lại batch (ví dụ ghi Kafka lỗi), lịch sử đọc được giống
   hệt lần đầu và kết quả không đổi. Cắt lịch sử theo thứ hạng ngay khi ghi sẽ phá tính chất này.
@@ -217,7 +219,7 @@ và `meta.json` ghi sau cùng. Hợp đồng đầy đủ (đầu vào, đầu r
 {"id":"BTCUSDT|1m|1797387180000","symbol":"BTCUSDT","window":"1m",
  "window_start":"...","window_end":"...","open":..,"high":..,"low":..,"close":..,
  "base_volume":..,"quote_volume":..,"trade_count":..,"vwap":..,
- "taker_buy_base_volume":..,"taker_buy_ratio":..,"computed_at":"..."}
+ "taker_buy_base_volume":..,"taker_buy_quote_volume":..,"taker_buy_ratio":..,"computed_at":"..."}
 ```
 
 `crypto_speed_bars` (key = symbol), một bản ghi cho mỗi nến 1 phút đã chốt. Các trường mô hình

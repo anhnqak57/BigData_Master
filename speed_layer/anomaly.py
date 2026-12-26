@@ -24,7 +24,8 @@ class BarStats:
     window_start_ms: int
     quote_volume: float
     trade_count: int
-    return_pct: float
+    close: float
+    return_pct: float | None  # None ở nến đầu tiên của cặp: chưa có giá đóng cửa nến trước
 
     @property
     def log_quote_volume(self):
@@ -37,13 +38,19 @@ class BarStats:
         return self.quote_volume / self.trade_count
 
 
-def bar_stats(bar):
-    """Tính đặc trưng từ nến (dict có window_start_ms, open, close, quote_volume, trade_count)."""
+def bar_stats(bar, history):
+    """Tính đặc trưng từ nến (dict có window_start_ms, close, quote_volume, trade_count).
+
+    return_pct là giá đóng cửa so với giá đóng cửa của nến liền trước trong history (đặc tả 8.2);
+    chưa có nến trước thì None.
+    """
+    previous_close = history[-1].close if history else None
     return BarStats(
         int(bar["window_start_ms"]),
         float(bar["quote_volume"]),
         int(bar["trade_count"]),
-        (bar["close"] - bar["open"]) * 100.0 / bar["open"],
+        float(bar["close"]),
+        None if previous_close is None else (bar["close"] - previous_close) * 100.0 / previous_close,
     )
 
 
@@ -53,6 +60,9 @@ def _mean(values):
 
 
 def _zscore(value, samples):
+    samples = [x for x in samples if x is not None]  # nến đầu tiên của cặp không có return_pct
+    if value is None or not samples:
+        return None
     mean = _mean(samples)
     std = math.sqrt(sum((x - mean) ** 2 for x in samples) / len(samples))
     if std < _MIN_STD:
@@ -67,7 +77,7 @@ def bar_features(bar, history, min_history):
     ít hơn min_history nến, mọi chỉ số so sánh là None (màn ghi "đang tích lũy dữ liệu").
     Z-score là None khi lịch sử không biến động.
     """
-    stats = bar_stats(bar)
+    stats = bar_stats(bar, history)
     features = {
         "return_pct": stats.return_pct,
         "log_quote_volume": stats.log_quote_volume,
@@ -90,12 +100,11 @@ def bar_features(bar, history, min_history):
     return features
 
 
-def spike_direction(bar, buy_ratio, sell_ratio):
+def spike_direction(taker_buy_ratio, return_pct, buy_ratio, sell_ratio):
     """buy: mua chủ động áp đảo và giá tăng; sell: bán chủ động áp đảo và giá giảm; còn lại mixed."""
-    ratio, rising = bar["taker_buy_ratio"], bar["close"] > bar["open"]
-    if ratio >= buy_ratio and rising:
+    if taker_buy_ratio >= buy_ratio and return_pct > 0:
         return "buy"
-    if ratio <= sell_ratio and bar["close"] < bar["open"]:
+    if taker_buy_ratio <= sell_ratio and return_pct < 0:
         return "sell"
     return "mixed"
 
@@ -132,7 +141,9 @@ def spike_alerts(bar, history, z_threshold, min_history, buy_ratio=0.6, sell_rat
     volume_z, return_z = features["volume_z"], features["return_z"]
     alerts = []
     if volume_z is not None and volume_z >= z_threshold:
-        direction, kind = spike_direction(bar, buy_ratio, sell_ratio), spike_kind(features)
+        # Có volume_z nghĩa là đủ lịch sử, nên return_pct chắc chắn có giá trị.
+        direction = spike_direction(bar["taker_buy_ratio"], features["return_pct"], buy_ratio, sell_ratio)
+        kind = spike_kind(features)
         alerts.append(make_alert(
             "VOLUME_SPIKE", symbol, start_ms, start_ms, _severity(volume_z, z_threshold), direction,
             metrics,
@@ -176,19 +187,20 @@ class RedisBarHistory:
         bars = []
         for member in reversed(members):
             parts = member.split(":")
-            if len(parts) != 4:
-                # Member của bản trước 2026-12-25 (3 trường, không có số lệnh): bỏ qua, lịch sử
-                # tự đầy lại sau max_bars phút thay vì làm job dừng.
+            if len(parts) != 5:
+                # Member của bản trước 2026-12-26 (3 hay 4 trường): bỏ qua, lịch sử tự đầy lại
+                # sau max_bars phút thay vì làm job dừng.
                 continue
-            start_ms, quote_volume, trade_count, return_pct = parts
-            bars.append(BarStats(int(start_ms), float(quote_volume), int(trade_count), float(return_pct)))
+            start_ms, quote_volume, trade_count, close, return_pct = parts
+            bars.append(BarStats(int(start_ms), float(quote_volume), int(trade_count), float(close),
+                                 None if return_pct == "None" else float(return_pct)))
         return bars
 
     def add(self, symbol, stats):
         key = self._key(symbol)
         # repr giữ đủ chữ số để float đọc lại đúng bằng giá trị đã ghi.
         member = (f"{stats.window_start_ms}:{stats.quote_volume!r}:{stats.trade_count}:"
-                  f"{stats.return_pct!r}")
+                  f"{stats.close!r}:{stats.return_pct!r}")
         with self.client.pipeline(transaction=True) as pipe:
             pipe.zremrangebyscore(key, stats.window_start_ms, stats.window_start_ms)
             pipe.zadd(key, {member: stats.window_start_ms})

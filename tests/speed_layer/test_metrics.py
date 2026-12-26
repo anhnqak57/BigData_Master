@@ -35,7 +35,9 @@ def test_tumbling_1m_metrics(spark):
     assert row.vwap == pytest.approx(99.0)
     assert row.trade_count == 4
     assert row.taker_buy_base_volume == 3
-    assert row.taker_buy_ratio == pytest.approx(0.6)
+    # Tỷ lệ mua chủ động theo giá trị USDT (đặc tả 8.2): (100*1 + 90*2) / 495.
+    assert row.taker_buy_quote_volume == 280
+    assert row.taker_buy_ratio == pytest.approx(280 / 495)
 
 
 def test_open_close_follow_trade_id_not_arrival_order(spark):

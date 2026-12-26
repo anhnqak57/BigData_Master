@@ -13,6 +13,7 @@ def window_metrics(trades: DataFrame, window: str, slide: str | None, label: str
     """
     bucket = F.window("trade_time", window, slide) if slide else F.window("trade_time", window)
     taker_buy_qty = F.when(~F.col("buyer_is_maker"), F.col("quantity")).otherwise(F.lit(0.0))
+    taker_buy_quote = F.when(~F.col("buyer_is_maker"), F.col("quote_quantity")).otherwise(F.lit(0.0))
 
     aggregated = trades.groupBy(F.col("symbol"), bucket.alias("w")).agg(
         # trade_id tăng dần theo thứ tự khớp lệnh trong một cặp, ổn định hơn trade_time
@@ -26,6 +27,7 @@ def window_metrics(trades: DataFrame, window: str, slide: str | None, label: str
         F.count(F.lit(1)).alias("trade_count"),
         # Binance: m = true nghĩa là bên mua đặt lệnh chờ, tức bên bán chủ động.
         F.sum(taker_buy_qty).alias("taker_buy_base_volume"),
+        F.sum(taker_buy_quote).alias("taker_buy_quote_volume"),
     )
     return aggregated.select(
         F.concat_ws("|", "symbol", F.lit(label),
@@ -37,8 +39,9 @@ def window_metrics(trades: DataFrame, window: str, slide: str | None, label: str
         "open", "high", "low", "close",
         "base_volume", "quote_volume", "trade_count",
         (F.col("quote_volume") / F.col("base_volume")).alias("vwap"),
-        "taker_buy_base_volume",
-        (F.col("taker_buy_base_volume") / F.col("base_volume")).alias("taker_buy_ratio"),
+        "taker_buy_base_volume", "taker_buy_quote_volume",
+        # Theo giá trị USDT (đặc tả 8.2), không theo khối lượng gốc.
+        (F.col("taker_buy_quote_volume") / F.col("quote_volume")).alias("taker_buy_ratio"),
     )
 
 

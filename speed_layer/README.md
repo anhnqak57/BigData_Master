@@ -88,7 +88,7 @@ khi có giao dịch mới; serving layer upsert theo `id`.
  "window_start":"2026-12-16T02:13:00.000Z","window_end":"2026-12-16T02:14:00.000Z",
  "open":44500.1,"high":44520.0,"low":44490.3,"close":44510.7,"base_volume":12.3,
  "quote_volume":547000.5,"trade_count":812,"vwap":44471.6,"taker_buy_base_volume":6.1,
- "taker_buy_ratio":0.496,"computed_at":"2026-12-16T02:13:41.512Z"}
+ "taker_buy_quote_volume":271300.2,"taker_buy_ratio":0.496,"computed_at":"2026-12-16T02:13:41.512Z"}
 ```
 
 `crypto_speed_bars`, key là symbol: một bản ghi cho **mỗi** nến 1 phút đã chốt của mỗi cặp, kể cả
@@ -224,6 +224,6 @@ Test cần `redis-server` trong `PATH` (tự khởi động trên cổng ngẫu 
   `NaN`/`Infinity`, thời điểm khớp ngoài 2017–2100 hoặc đi trước timestamp Kafka hơn 5 phút.
 - Khi xóa checkpoint để xử lý lại, trạng thái Redis cũ (lịch sử nến, cooldown) vẫn còn; dùng
   `REDIS_KEY_PREFIX` mới để kết quả không bị ảnh hưởng. Redis còn lịch sử nến của bản trước
-  2026-12-25 (định dạng cũ, chưa có số lệnh) cũng phải đổi tiền tố.
+  2026-12-26 (định dạng cũ, thiếu số lệnh hoặc giá đóng cửa) cũng phải đổi tiền tố.
 - Cảnh báo được ghi ít nhất một lần (at-least-once); tránh trùng dựa vào `alert_id`.
 - Chưa có luồng tin tức; định dạng cần có ghi trong tài liệu thiết kế.

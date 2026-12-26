@@ -79,7 +79,7 @@ class BarsProcessor:
                     **{name: None for name in MODEL_FIELDS},
                     "computed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                 })
-                stats = bar_stats(bar)
+                stats = bar_stats(bar, history)
                 self.history.add(symbol, stats)
                 history.append(stats)
             if keep_from is not None:

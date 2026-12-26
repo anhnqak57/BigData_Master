@@ -12,7 +12,7 @@ def _history(n, volume=1000.0, trade_count=50, returns=(0.05, -0.05)):
     # Dao động nhẹ quanh giá trị chuẩn để độ lệch chuẩn khác 0; trung bình đúng bằng volume
     # khi n chia hết cho 5.
     return [
-        BarStats(START + i * MINUTE, volume * (1 + 0.05 * ((i % 5) - 2)), trade_count,
+        BarStats(START + i * MINUTE, volume * (1 + 0.05 * ((i % 5) - 2)), trade_count, 100.0,
                  returns[i % len(returns)])
         for i in range(n)
     ]
@@ -26,11 +26,14 @@ def _bar(i, quote_volume=1000.0, open_=100.0, close=100.0, trade_count=50, taker
 
 
 def test_bar_stats():
-    stats = bar_stats(_bar(0, quote_volume=999.0, open_=100.0, close=103.0, trade_count=3))
+    # return_pct so với giá đóng cửa nến trước (đặc tả 8.2), không phải giá mở cùng nến.
+    stats = bar_stats(_bar(1, quote_volume=999.0, open_=101.0, close=103.0, trade_count=3), _history(1))
 
-    assert stats == BarStats(START, 999.0, 3, 3.0)
+    assert stats == BarStats(START + MINUTE, 999.0, 3, 103.0, 3.0)
     assert stats.log_quote_volume == math.log(999.0)
     assert stats.avg_trade_size == 333.0
+    # Nến đầu tiên của cặp chưa có nến trước: return_pct để trống.
+    assert bar_stats(_bar(0, close=103.0), []).return_pct is None
 
 
 def test_features_compare_bar_with_mean_of_history():
@@ -73,6 +76,18 @@ def test_volume_spike_direction():
     # Mua chủ động nhiều nhưng giá không tăng: chưa đủ để gọi là đột biến mua.
     assert direction(taker_buy_ratio=0.9, close=99.5) == "mixed"
     assert direction(taker_buy_ratio=0.5, close=100.5) == "mixed"
+    # "Giá tăng" tính theo return_pct (so với nến trước), không theo giá mở cùng nến.
+    assert direction(taker_buy_ratio=0.9, open_=99.0, close=99.5) == "mixed"
+
+
+def test_first_bars_without_previous_close_have_no_return():
+    _, first = spike_alerts(_bar(0, close=103.0), [], 3.0, 20)
+    assert first["return_pct"] is None and first["return_z"] is None
+    # Lịch sử có nến đầu không có return_pct: z-score bỏ nến đó, không lỗi.
+    history = [BarStats(START, 1000.0, 50, 100.0, None)] + _history(30)[1:]
+    alerts, features = spike_alerts(_bar(30, close=103.0), history, 3.0, 20)
+    assert features["return_pct"] == pytest.approx(3.0) and features["return_z"] > 3
+    assert [a["alert_type"] for a in alerts] == ["PRICE_SPIKE"]
 
 
 def test_volume_spike_direction_thresholds_are_configurable():
@@ -124,7 +139,7 @@ def test_no_alert_without_enough_history():
 
 
 def test_flat_history_is_skipped():
-    flat = [BarStats(START + i * MINUTE, 1000.0, 50, 0.0) for i in range(30)]
+    flat = [BarStats(START + i * MINUTE, 1000.0, 50, 100.0, 0.0) for i in range(30)]
 
     alerts, features = spike_alerts(_bar(30, quote_volume=50_000.0, close=110.0), flat, 3.0, 20)
 
@@ -165,7 +180,8 @@ def test_history_trim_before(redis_client):
 
 def test_history_skips_members_of_old_format(redis_client):
     history = RedisBarHistory(redis_client, max_bars=10)
-    redis_client.zadd("speed:bars:BTCUSDT", {f"{START}:6.9:0.05": START})  # bản cũ: không có số lệnh
+    redis_client.zadd("speed:bars:BTCUSDT", {f"{START}:6.9:0.05": START,  # bản cũ: không có số lệnh
+                                             f"{START}:1000.0:50:0.05": START})  # bản cũ: không có giá đóng
     history.add("BTCUSDT", _history(2)[1])
 
     assert [b.window_start_ms for b in history.recent("BTCUSDT", START + 10 * MINUTE)] == [START + MINUTE]
