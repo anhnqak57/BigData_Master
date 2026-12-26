@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { feed, useFeed, type SymbolMeta } from '@/lib/feed'
 import { compactUsdt, num, signedPct } from '@/lib/format'
-import { MINUTE_MS, PERIOD_MINUTES, type Alert, type ChartSettings, type Drawing, type DrawingTool, type Period } from '@/lib/types'
+import { MINUTE_MS, PERIOD_MINUTES, type Alert, type ChartSettings, type Drawing, type DrawingTool, type Period, type RuleAlert } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
 
 const PERIODS = Object.keys(PERIOD_MINUTES) as Period[]
@@ -108,7 +108,7 @@ function LegendItem({ color, label }: { color: string; label: string }) {
 function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null }) {
   const { symbol } = meta
   const navigate = useNavigate()
-  const { alerts, closed_ms, session } = useFeed()
+  const { alerts, closed_ms, session, my_alerts } = useFeed()
   const signedIn = session !== null
   const [period, setPeriod] = useState<Period>('1m')
   const settings = useChartSettings(symbol, signedIn)
@@ -150,14 +150,22 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
   const inMinute = (alert: Alert) => selectedMs !== null && alert.event_time_ms >= selectedMs && alert.event_time_ms < selectedMs + MINUTE_MS
   const selectedAlert = spikes.find(inMinute) ?? own.find(inMinute)
   const otherAlerts = own.filter((alert) => alert !== selectedAlert && inMinute(alert))
+  const ownRuleAlerts = useMemo(() => {
+    if (!signedIn || selectedMs === null) return [] as RuleAlert[]
+    const end = selectedMs + MINUTE_MS
+    return my_alerts.filter((item) => item.symbol === symbol && item.event_time_ms >= selectedMs && item.event_time_ms < end)
+  }, [my_alerts, selectedMs, signedIn, symbol])
   const models = useAsync(() => feed.getModels(), [closed_ms])
 
   const selectCandle = (windowStartMs: number) => {
     // Nến gộp chứa nhiều phút: ưu tiên phút có cảnh báo, không thì lấy phút đầu của nến.
     const end = windowStartMs + PERIOD_MINUTES[period] * MINUTE_MS
     const within = (alert: Alert) => alert.event_time_ms >= windowStartMs && alert.event_time_ms < end
+    const ruleHit = signedIn
+      ? my_alerts.find((item) => item.symbol === symbol && item.event_time_ms >= windowStartMs && item.event_time_ms < end)
+      : undefined
     const inside = spikes.find(within) ?? own.find(within)
-    setPicked(inside?.event_time_ms ?? windowStartMs)
+    setPicked(inside?.event_time_ms ?? ruleHit?.event_time_ms ?? windowStartMs)
   }
 
   return (
@@ -258,6 +266,7 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
             selectedMs={selectedMs}
             alert={selectedAlert}
             others={otherAlerts}
+            ownAlerts={ownRuleAlerts}
             closedMs={closed_ms}
             history={history.data ? undefined : history}
           />
