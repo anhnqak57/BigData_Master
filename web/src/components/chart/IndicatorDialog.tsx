@@ -19,7 +19,7 @@ function toDraft(config: IndicatorConfig): Draft {
   )
 }
 
-function IndicatorForm(props: { value: IndicatorConfig; onApply: (config: IndicatorConfig) => void }) {
+function IndicatorForm(props: { value: IndicatorConfig; persisted: boolean; onApply: (config: IndicatorConfig) => void }) {
   const [draft, setDraft] = useState(() => toDraft(props.value))
   const [query, setQuery] = useState('')
 
@@ -86,7 +86,7 @@ function IndicatorForm(props: { value: IndicatorConfig; onApply: (config: Indica
       })}
       <DialogFooter className="items-center sm:justify-between">
         <p className="text-xs text-muted-foreground" role="status">
-          {invalid ? 'Tham số chưa hợp lệ.' : `${enabled} chỉ báo đang bật · mất khi tải lại trang`}
+          {invalid ? 'Tham số chưa hợp lệ.' : `${enabled} chỉ báo đang bật · ${props.persisted ? 'lưu theo tài khoản' : 'mất khi tải lại trang'}`}
         </p>
         <div className="flex gap-2">
           <Button type="button" variant="secondary" onClick={() => setDraft(toDraft(defaultIndicatorConfig()))}>
@@ -105,6 +105,8 @@ export function IndicatorDialog(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
   value: IndicatorConfig
+  /** Cấu hình có được lưu theo tài khoản không. */
+  persisted: boolean
   onApply: (config: IndicatorConfig) => void
 }) {
   return (
@@ -117,6 +119,7 @@ export function IndicatorDialog(props: {
         {/* Form chỉ tồn tại khi hộp thoại mở, nên mỗi lần mở lại bắt đầu từ cấu hình đang áp dụng. */}
         <IndicatorForm
           value={props.value}
+          persisted={props.persisted}
           onApply={(config) => {
             props.onApply(config)
             props.onOpenChange(false)
