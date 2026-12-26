@@ -12,6 +12,8 @@ export interface StoredRule extends UserRule {
   since_ms: number
   /** Phút báo gần nhất theo cặp: tính cooldown và không báo lại khi chạy bù. */
   last: Record<string, number>
+  /** Phút đóng gần nhất đã đánh giá; các phút sau mốc này là phần cần chạy bù. */
+  seen_ms?: number
 }
 
 export interface Password {

@@ -121,7 +121,7 @@ export function createMockFeed({
     // Sinh 120 nến, mồi cooldown bằng 60 nến sau: chúng đã đủ lịch sử nên ra cùng z-score với kho.
     const whales = new Map<number, Minute['whale']>()
     const warm = replay(source, liveStartMs - BASELINE_BARS * MINUTE_MS, liveStartMs, whales).slice(BASELINE_BARS)
-    for (const bar of warm) alertsOf(bar, whales.get(bar.window_start_ms), lastAlertMs)
+    for (const bar of warm) alertsOf(bar, whales.get(bar.window_start_ms) ?? null, lastAlertMs)
     const meta = { symbol, price_precision: precisionOf(price) }
     states.set(symbol, { meta, source, warm, bars: [], next: source.next().value })
   }
@@ -154,12 +154,12 @@ export function createMockFeed({
     clusters: () => clusters,
     publish: () => publish(snapshot.status),
   }
-  // Cụm của ngày D tính từ nến ngày D-1, nên lùi từng ngày trong cửa sổ trực tiếp để tìm ngày cặp vào cụm.
-  let joinedMs: Map<string, number> | undefined
-  function memberSinceMs(symbol: string): number {
-    if (!joinedMs) {
-      joinedMs = new Map(clusters.map((coin) => [coin.symbol, todayMs]))
-      const firstDayMs = Math.floor(liveStartMs / DAY_MS) * DAY_MS
+  // Cụm của ngày D tính từ nến ngày D-1, nên lùi từng ngày để tìm ngày cặp vào cụm.
+  let joined: { firstDayMs: number; atMs: Map<string, number> } | undefined
+  function memberSinceMs(symbol: string, fromMs: number): number {
+    const firstDayMs = Math.floor(Math.max(fromMs, archiveStartMs) / DAY_MS) * DAY_MS
+    if (!joined || firstDayMs < joined.firstDayMs) {
+      const atMs = new Map(clusters.map((coin) => [coin.symbol, todayMs]))
       // Sinh lại nến tốn thời gian nên chỉ làm khi có quy tắc theo cụm cần tới.
       const past = PAIRS.map(
         (pair) => [pair[0], replay(series(pair, seriesStartMs), firstDayMs - DAY_MS, todayMs - DAY_MS)] as const,
@@ -174,11 +174,22 @@ export function createMockFeed({
         // Cụm chỉ xếp theo độ biến động nên không cần cảnh báo.
         for (const then of clusterCoins(market, [])) {
           const same = clusters.some((now) => now.symbol === then.symbol && now.cluster === then.cluster)
-          if (same && joinedMs.get(then.symbol) === dayMs + DAY_MS) joinedMs.set(then.symbol, dayMs)
+          if (same && atMs.get(then.symbol) === dayMs + DAY_MS) atMs.set(then.symbol, dayMs)
         }
       }
+      joined = { firstDayMs, atMs }
     }
-    return joinedMs.get(symbol) ?? todayMs
+    return joined.atMs.get(symbol) ?? todayMs
+  }
+
+  /** Nến đã đóng của một cặp từ `fromMs` (không quá đầu kho) tới nay; cặp lạ thì rỗng. */
+  function barsSince(symbol: string, fromMs: number): Bar[] {
+    const state = states.get(symbol)
+    const pair = PAIRS.find(([name]) => name === symbol)
+    if (!state || !pair) return []
+    if (fromMs >= liveStartMs) return state.bars
+    const gapMs = floorMinute(Math.max(fromMs, archiveStartMs))
+    return replay(series(pair, seriesStartMs), gapMs, liveStartMs).slice(BASELINE_BARS).concat(state.bars)
   }
   const account = createAccountApi(ctx, storage, memberSinceMs)
 
@@ -265,6 +276,7 @@ export function createMockFeed({
     clusters = clusterCoins(yesterday, [...yesterday.values()].flat().flatMap((bar) => evaluate(bar, cooldown)))
   }
   // Báo sau khi phân cụm, để quy tắc theo cụm biết phạm vi ngay từ phút chạy bù đầu tiên.
+  account.catchUp(barsSince)
   for (const bars of startUp) account.onMinuteClosed(bars)
   snapshot = snapshotOf(snapshot.status)
   setInterval(tick, 1000)
