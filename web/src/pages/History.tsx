@@ -129,7 +129,7 @@ export function History() {
   const pairs = feed.symbols().map(({ symbol }) => [symbol, symbol])
 
   return (
-    <>
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
       <div className="flex flex-wrap gap-2">
         <Filter label="Khoảng thời gian" value={range} options={RANGES} onChange={setRange} />
         <Filter label="Cặp" value={symbol} options={[[ALL, 'Tất cả cặp'], ...pairs]} onChange={setSymbol} />
@@ -137,6 +137,6 @@ export function History() {
       </div>
       {/* Đổi bộ lọc thì dựng lại: về trang đầu và không để số liệu của bộ lọc cũ trên màn. */}
       <HistoryData key={`${range}|${symbol}|${direction}`} range={range} symbol={symbol} direction={direction} />
-    </>
+    </div>
   )
 }
