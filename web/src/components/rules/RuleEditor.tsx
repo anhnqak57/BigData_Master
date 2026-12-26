@@ -24,7 +24,7 @@ export function RuleEditor({ rule, initial, onSaved }: RuleEditorProps) {
   const [name, setName] = useState(initial.name)
   const [join, setJoin] = useState(initial.join)
   const [conditions, setConditions] = useState<ConditionForm[]>(() =>
-    initial.conditions.map(({ metric, op, value }, key) => ({ key, metric, op, text: String(value).replace('.', ',') })),
+    initial.conditions.map(({ metric, op, value }, key) => ({ key, metric, op, text: value.toLocaleString('vi-VN', { maximumFractionDigits: 20, useGrouping: false }) })),
   )
   const [scopeType, setScopeType] = useState(initial.scope.type)
   const [symbols, setSymbols] = useState(initial.scope.type === 'symbols' ? initial.scope.symbols : [])
