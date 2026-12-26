@@ -36,6 +36,8 @@ export function EventCard(props: {
   symbol: string
   selectedMs: number | null
   alert: Alert | undefined
+  /** Các cảnh báo còn lại của cùng phút. */
+  others?: Alert[]
   closedMs: number
   /** Lịch sử đột biến cũ khi chưa tải được lần nào: lúc đó chưa thể nói là phút này không có cảnh báo. */
   history?: { error: boolean; reload: () => void }
@@ -95,6 +97,15 @@ export function EventCard(props: {
             <SeverityBadge level={props.alert.severity} />
           </div>
         )}
+        {props.others?.map((other) => (
+          <div key={other.alert_id} className="flex flex-col gap-1 border-t py-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className={DIRECTION_TEXT[other.direction]}>{alertLabel(other)}</span>
+              <SeverityBadge level={other.severity} />
+            </div>
+            <span className="text-muted-foreground">{alertDetail(other)}</span>
+          </div>
+        ))}
         {props.alert?.alert_type === 'VOLUME_SPIKE' && props.alert.kind && (
           // Khóa theo cảnh báo để không hiện số liệu của sự kiện vừa rời đi.
           <SimilarSpikes key={props.alert.alert_id} alert={props.alert} kind={props.alert.kind} />
