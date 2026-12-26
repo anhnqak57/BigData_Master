@@ -164,7 +164,8 @@ export function createMockFeed({
   })
   let snapshot = snapshotOf({ state: 'connecting', last_event_ms: null })
 
-  function closeMinute(): void {
+  /** Đóng phút hiện tại và trả nến của mọi cặp. */
+  function closeMinute(): Bar[] {
     const closedBars: Bar[] = []
     for (const state of states.values()) {
       const { whale } = state.next
@@ -200,7 +201,7 @@ export function createMockFeed({
       state.next = state.source.next().value
     }
     currentMinute += MINUTE_MS
-    account.onMinuteClosed(closedBars)
+    return closedBars
   }
 
   function withRunning(state: SymbolState, period: Period, now: number): Bar[] {
@@ -223,7 +224,7 @@ export function createMockFeed({
     const closedBefore = currentMinute
     // Vòng lặp cũng là phần "tải bù": sau khi mất kết nối hoặc tab ngủ, các phút đã lỡ được đóng lần lượt
     // và từng nến đã đóng được gửi tới biểu đồ đang mở.
-    while (currentMinute < floorMinute(now)) closeMinute()
+    while (currentMinute < floorMinute(now)) account.onMinuteClosed(closeMinute())
 
     for (const sub of barListeners) {
       const state = states.get(sub.symbol)
@@ -235,7 +236,8 @@ export function createMockFeed({
   }
 
   // Sinh lịch sử ngay khi tạo; tick đầu tiên chuyển trạng thái sang "live".
-  while (currentMinute < floorMinute(Date.now())) closeMinute()
+  const startUp: Bar[][] = []
+  while (currentMinute < floorMinute(Date.now())) startUp.push(closeMinute())
   // M3 chạy theo ngày (đặc tả 6.2): chỉ dùng nến của ngày UTC hôm trước, nên tải lúc nào trong ngày cũng ra cùng cụm.
   if (models) {
     const yesterday = new Map(
@@ -248,6 +250,8 @@ export function createMockFeed({
     const cooldown = new Map<string, number>()
     clusters = clusterCoins(yesterday, [...yesterday.values()].flat().flatMap((bar) => evaluate(bar, cooldown)))
   }
+  // Báo sau khi phân cụm, để quy tắc theo cụm biết phạm vi ngay từ phút chạy bù đầu tiên.
+  for (const bars of startUp) account.onMinuteClosed(bars)
   snapshot = snapshotOf(snapshot.status)
   setInterval(tick, 1000)
   setTimeout(tick, 0)

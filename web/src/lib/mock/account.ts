@@ -71,13 +71,13 @@ export function createAccountApi(
   }
 
   /** Đánh giá quy tắc đang bật của mọi tài khoản; `bars` theo thứ tự thời gian. */
-  function evaluateBars(bars: Bar[], include: (rule: StoredRule) => boolean = () => true): void {
+  function evaluateBars(bars: Bar[]): void {
     const doc = load()
     let changed = false
     for (const user of doc.users) {
       const fresh: RuleAlert[] = []
       for (const rule of user.rules) {
-        if (!rule.enabled || !include(rule)) continue
+        if (!rule.enabled) continue
         const symbols = new Set(scopeSymbols(rule.scope, ctx))
         for (const bar of bars) {
           if (!symbols.has(bar.symbol) || bar.window_start_ms < rule.since_ms) continue
@@ -102,18 +102,6 @@ export function createAccountApi(
       // Chạy nền, không có lời gọi nào của người dùng để từ chối.
       console.error(error)
     }
-  }
-
-  // Lúc khởi động, nguồn giả lập đóng bù các phút cũ trước khi phân cụm, nên quy tắc theo cụm
-  // chưa biết phạm vi; chạy lại một lần trên cửa sổ trực tiếp khi đã có cụm.
-  let clustersSeen = false
-  function catchUpClusterRules(): void {
-    if (clustersSeen || !ctx.clusters().length) return
-    clustersSeen = true
-    const isCluster = (rule: StoredRule) => rule.enabled && rule.scope.type === 'cluster'
-    if (!load().users.some((user) => user.rules.some(isCluster))) return
-    const bars = ctx.symbols().flatMap(({ symbol }) => ctx.live(symbol))
-    evaluateBars(bars.sort((a, b) => a.window_start_ms - b.window_start_ms), isCluster)
   }
 
   return {
@@ -223,13 +211,11 @@ export function createAccountApi(
     },
 
     myAlerts() {
-      catchUpClusterRules()
       const doc = load()
       return findUser(doc, doc.session)?.alerts ?? NO_ALERTS
     },
 
     onMinuteClosed(bars) {
-      catchUpClusterRules()
       evaluateBars(bars)
     },
   }
