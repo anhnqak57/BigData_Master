@@ -55,6 +55,25 @@ function runningBar(state: SymbolState, fraction: number): Bar {
   }
 }
 
+/** Cảnh báo mặc định của một phút đã đóng, kể cả cá voi; `lastAlertMs` giữ cooldown. */
+function alertsOf(bar: Bar, whale: Minute['whale'], lastAlertMs: Map<string, number>): Alert[] {
+  const alerts = evaluate(bar, lastAlertMs)
+  const whaleKey = `WHALE|${bar.symbol}`
+  if (whale && bar.window_start_ms - (lastAlertMs.get(whaleKey) ?? -Infinity) >= COOLDOWN_MS) {
+    lastAlertMs.set(whaleKey, bar.window_start_ms)
+    alerts.push({
+      alert_id: `${whaleKey}|${bar.window_start_ms}`,
+      alert_type: 'WHALE',
+      symbol: bar.symbol,
+      event_time_ms: bar.window_start_ms,
+      severity: whale.quote >= 2 * WHALE_THRESHOLD ? 'high' : 'medium',
+      direction: whale.buy ? 'buy' : 'sell',
+      metrics: { quote_quantity: whale.quote, vwap: bar.close, threshold: WHALE_THRESHOLD },
+    })
+  }
+  return alerts
+}
+
 export function createMockFeed({
   models = true,
   storage = localStorage,
@@ -78,13 +97,20 @@ export function createMockFeed({
   }
 
   /** Nến đã đóng trong [fromMs, toMs) kèm 60 nến mồi đứng trước; `source` dừng ngay tại `toMs`. */
-  function replay(source: Generator<Minute, never>, fromMs: number, toMs: number): Bar[] {
+  function replay(
+    source: Generator<Minute, never>,
+    fromMs: number,
+    toMs: number,
+    whales?: Map<number, Minute['whale']>,
+  ): Bar[] {
     // Thêm một phút để cả 60 nến mồi đều có return_pct.
     const warmMs = fromMs - (BASELINE_BARS + 1) * MINUTE_MS
     const bars: Bar[] = []
     for (let ms = seriesStartMs; ms < toMs; ms += MINUTE_MS) {
       const minute = source.next().value
-      if (ms >= warmMs) bars.push(closedBar(minute, bars))
+      if (ms < warmMs) continue
+      bars.push(closedBar(minute, bars))
+      if (minute.whale) whales?.set(ms, minute.whale)
     }
     return bars.slice(1)
   }
@@ -92,9 +118,10 @@ export function createMockFeed({
   for (const pair of PAIRS) {
     const [symbol, price] = pair
     const source = series(pair, seriesStartMs)
-    const warm = replay(source, liveStartMs, liveStartMs)
-    // Mồi cooldown để cảnh báo đầu cửa sổ không lặp lại cảnh báo ngay trước đó.
-    for (const bar of warm) evaluate(bar, lastAlertMs)
+    // Sinh 120 nến, mồi cooldown bằng 60 nến sau: chúng đã đủ lịch sử nên ra cùng z-score với kho.
+    const whales = new Map<number, Minute['whale']>()
+    const warm = replay(source, liveStartMs - BASELINE_BARS * MINUTE_MS, liveStartMs, whales).slice(BASELINE_BARS)
+    for (const bar of warm) alertsOf(bar, whales.get(bar.window_start_ms) ?? null, lastAlertMs)
     const meta = { symbol, price_precision: precisionOf(price) }
     states.set(symbol, { meta, source, warm, bars: [], next: source.next().value })
   }
@@ -127,12 +154,12 @@ export function createMockFeed({
     clusters: () => clusters,
     publish: () => publish(snapshot.status),
   }
-  // Cụm của ngày D tính từ nến ngày D-1, nên lùi từng ngày trong cửa sổ trực tiếp để tìm ngày cặp vào cụm.
-  let joinedMs: Map<string, number> | undefined
-  function memberSinceMs(symbol: string): number {
-    if (!joinedMs) {
-      joinedMs = new Map(clusters.map((coin) => [coin.symbol, todayMs]))
-      const firstDayMs = Math.floor(liveStartMs / DAY_MS) * DAY_MS
+  // Cụm của ngày D tính từ nến ngày D-1, nên lùi từng ngày để tìm ngày cặp vào cụm.
+  let joined: { firstDayMs: number; atMs: Map<string, number> } | undefined
+  function memberSinceMs(symbol: string, fromMs: number): number {
+    const firstDayMs = Math.floor(Math.max(fromMs, archiveStartMs) / DAY_MS) * DAY_MS
+    if (!joined || firstDayMs < joined.firstDayMs) {
+      const atMs = new Map(clusters.map((coin) => [coin.symbol, todayMs]))
       // Sinh lại nến tốn thời gian nên chỉ làm khi có quy tắc theo cụm cần tới.
       const past = PAIRS.map(
         (pair) => [pair[0], replay(series(pair, seriesStartMs), firstDayMs - DAY_MS, todayMs - DAY_MS)] as const,
@@ -147,11 +174,22 @@ export function createMockFeed({
         // Cụm chỉ xếp theo độ biến động nên không cần cảnh báo.
         for (const then of clusterCoins(market, [])) {
           const same = clusters.some((now) => now.symbol === then.symbol && now.cluster === then.cluster)
-          if (same && joinedMs.get(then.symbol) === dayMs + DAY_MS) joinedMs.set(then.symbol, dayMs)
+          if (same && atMs.get(then.symbol) === dayMs + DAY_MS) atMs.set(then.symbol, dayMs)
         }
       }
+      joined = { firstDayMs, atMs }
     }
-    return joinedMs.get(symbol) ?? todayMs
+    return joined.atMs.get(symbol) ?? todayMs
+  }
+
+  /** Nến đã đóng của một cặp từ `fromMs` (không quá đầu kho) tới nay; cặp lạ thì rỗng. */
+  function barsSince(symbol: string, fromMs: number): Bar[] {
+    const state = states.get(symbol)
+    const pair = PAIRS.find(([name]) => name === symbol)
+    if (!state || !pair) return []
+    if (fromMs >= liveStartMs) return state.bars
+    const gapMs = floorMinute(Math.max(fromMs, archiveStartMs))
+    return replay(series(pair, seriesStartMs), gapMs, liveStartMs).slice(BASELINE_BARS).concat(state.bars)
   }
   const account = createAccountApi(ctx, storage, memberSinceMs)
 
@@ -164,7 +202,8 @@ export function createMockFeed({
   })
   let snapshot = snapshotOf({ state: 'connecting', last_event_ms: null })
 
-  function closeMinute(): void {
+  /** Đóng phút hiện tại và trả nến của mọi cặp. */
+  function closeMinute(): Bar[] {
     const closedBars: Bar[] = []
     for (const state of states.values()) {
       const { whale } = state.next
@@ -174,20 +213,7 @@ export function createMockFeed({
       state.bars.push(bar)
       closedBars.push(bar)
 
-      const fresh = evaluate(bar, lastAlertMs)
-      const whaleKey = `WHALE|${bar.symbol}`
-      if (whale && bar.window_start_ms - (lastAlertMs.get(whaleKey) ?? -Infinity) >= COOLDOWN_MS) {
-        lastAlertMs.set(whaleKey, bar.window_start_ms)
-        fresh.push({
-          alert_id: `${whaleKey}|${bar.window_start_ms}`,
-          alert_type: 'WHALE',
-          symbol: bar.symbol,
-          event_time_ms: bar.window_start_ms,
-          severity: whale.quote >= 2 * WHALE_THRESHOLD ? 'high' : 'medium',
-          direction: whale.buy ? 'buy' : 'sell',
-          metrics: { quote_quantity: whale.quote, vwap: bar.close, threshold: WHALE_THRESHOLD },
-        })
-      }
+      const fresh = alertsOf(bar, whale, lastAlertMs)
       if (fresh.length) alerts = [...fresh, ...alerts]
 
       for (const sub of barListeners) {
@@ -200,7 +226,7 @@ export function createMockFeed({
       state.next = state.source.next().value
     }
     currentMinute += MINUTE_MS
-    account.onMinuteClosed(closedBars)
+    return closedBars
   }
 
   function withRunning(state: SymbolState, period: Period, now: number): Bar[] {
@@ -223,7 +249,7 @@ export function createMockFeed({
     const closedBefore = currentMinute
     // Vòng lặp cũng là phần "tải bù": sau khi mất kết nối hoặc tab ngủ, các phút đã lỡ được đóng lần lượt
     // và từng nến đã đóng được gửi tới biểu đồ đang mở.
-    while (currentMinute < floorMinute(now)) closeMinute()
+    while (currentMinute < floorMinute(now)) account.onMinuteClosed(closeMinute())
 
     for (const sub of barListeners) {
       const state = states.get(sub.symbol)
@@ -235,7 +261,8 @@ export function createMockFeed({
   }
 
   // Sinh lịch sử ngay khi tạo; tick đầu tiên chuyển trạng thái sang "live".
-  while (currentMinute < floorMinute(Date.now())) closeMinute()
+  const startUp: Bar[][] = []
+  while (currentMinute < floorMinute(Date.now())) startUp.push(closeMinute())
   // M3 chạy theo ngày (đặc tả 6.2): chỉ dùng nến của ngày UTC hôm trước, nên tải lúc nào trong ngày cũng ra cùng cụm.
   if (models) {
     const yesterday = new Map(
@@ -248,6 +275,9 @@ export function createMockFeed({
     const cooldown = new Map<string, number>()
     clusters = clusterCoins(yesterday, [...yesterday.values()].flat().flatMap((bar) => evaluate(bar, cooldown)))
   }
+  // Báo sau khi phân cụm, để quy tắc theo cụm biết phạm vi ngay từ phút chạy bù đầu tiên.
+  account.catchUp(barsSince)
+  for (const bars of startUp) account.onMinuteClosed(bars)
   snapshot = snapshotOf(snapshot.status)
   setInterval(tick, 1000)
   setTimeout(tick, 0)
