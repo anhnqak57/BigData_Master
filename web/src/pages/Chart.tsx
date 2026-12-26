@@ -146,7 +146,10 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
   // Mở từ một cảnh báo thì xem đúng sự kiện đó; mở thẳng thì xem lần đột biến gần nhất của cặp.
   const [picked, setPicked] = useState<number | null>(focusMs)
   const selectedMs = picked ?? spikes[0]?.event_time_ms ?? null
-  const selectedAlert = spikes.find((alert) => alert.event_time_ms === selectedMs)
+  // Đột biến khối lượng được ưu tiên; phút không có thì hiện cảnh báo loại khác để khớp nơi người dùng bấm vào.
+  const inMinute = (alert: Alert) => selectedMs !== null && alert.event_time_ms >= selectedMs && alert.event_time_ms < selectedMs + MINUTE_MS
+  const selectedAlert = spikes.find(inMinute) ?? own.find(inMinute)
+  const models = useAsync(() => feed.getModels(), [closed_ms])
 
   const selectCandle = (windowStartMs: number) => {
     // Nến gộp chứa nhiều phút: ưu tiên phút có cảnh báo, không thì lấy phút đầu của nến.
@@ -194,7 +197,7 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
               </TabsList>
             </Tabs>
             <span className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
-              {period === '1m' ? (
+              {models.data?.length === 0 ? null : period === '1m' ? (
                 <>
                   <LegendItem color={FORECAST_COLOR} label="Giá dự báo" />
                   <LegendItem color={BAND_COLOR} label="Khối lượng dự kiến" />
