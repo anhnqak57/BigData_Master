@@ -4,11 +4,13 @@ import { useEffect, useRef, useState } from 'react'
 import { StateNote } from '@/components/parts'
 import { feed } from '@/lib/feed'
 import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type Period } from '@/lib/types'
+import { forecastPoints } from './layers'
 import { INDICATORS, type IndicatorConfig } from './indicators'
 import { alertMarkers } from './markers'
 
 const PAGE = 1500
 const ALERT_GROUP = 'alerts'
+const FORECAST_GROUP = 'forecast'
 const UP = '#22c55e'
 const DOWN = '#ef4444'
 const MUTED = '#a1a1aa'
@@ -30,16 +32,8 @@ function toPeriod(period: KPeriod): Period {
 
 // Trục khối lượng dùng quote_volume (USDT) để so được giữa các cặp (đặc tả 8.1).
 function toKLine(bar: Bar): KLineData {
-  return {
-    timestamp: bar.window_start_ms,
-    open: bar.open,
-    high: bar.high,
-    low: bar.low,
-    close: bar.close,
-    volume: bar.quote_volume,
-    turnover: bar.quote_volume,
-    taker_buy_ratio: bar.taker_buy_ratio,
-  }
+  // Giữ cả bản ghi nến để các lớp mô hình trong layers.ts đọc được trường dự báo.
+  return { ...bar, timestamp: bar.window_start_ms, volume: bar.quote_volume, turnover: bar.quote_volume }
 }
 
 // KLineCharts in số kiểu Anh ("1,234.5"). Đổi sang kiểu Việt, nếu không "317.000" trên trục giá sẽ bị đọc thành 317 nghìn.
@@ -77,7 +71,7 @@ registerIndicator<{ tbr: number }>({
   calc: (bars) => bars.map((bar) => ({ tbr: (bar.taker_buy_ratio as number) * 100 })),
 })
 
-function applyIndicators(chart: Chart, config: IndicatorConfig): void {
+function applyIndicators(chart: Chart, config: IndicatorConfig, period: Period): void {
   chart.removeIndicator()
   for (const def of INDICATORS) {
     const { on, params } = config[def.name]
@@ -88,6 +82,8 @@ function applyIndicators(chart: Chart, config: IndicatorConfig): void {
       const paneId = `pane_${def.name}`
       chart.createIndicator({ name: def.name, calcParams: params, paneId })
       chart.setPaneOptions({ id: paneId, height: 112 })
+      // Dự báo chỉ tính cho nến 1 phút.
+      if (def.name === 'VOL' && period === '1m') chart.createIndicator({ name: 'VOLF', paneId }, true)
     }
   }
 }
@@ -97,7 +93,7 @@ export interface KChartProps {
   pricePrecision: number
   period: Period
   indicators: IndicatorConfig
-  /** Cảnh báo VOLUME_SPIKE của cặp này; mỗi cảnh báo thành một điểm đánh dấu trên nến của nó. */
+  /** Mọi cảnh báo của cặp này; loại nào được đánh dấu do alertMarkers quyết định. */
   alerts: Alert[]
   /** Thời điểm cần đưa vào giữa màn, ví dụ khi mở từ một cảnh báo. */
   focusMs: number | null
@@ -114,6 +110,7 @@ export function KChart(props: KChartProps) {
   })
   const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error'>('loading')
   const [loaded, setLoaded] = useState(0)
+  const [closedAt, setClosedAt] = useState(0)
 
   useEffect(() => {
     const chart = init(host.current!, { styles: 'dark', locale: 'vi-VN', thousandsSeparator: { format: viNumber } })!
@@ -147,9 +144,15 @@ export function KChart(props: KChartProps) {
         // Nguồn dữ liệu chỉ có lịch sử về phía trước mốc `timestamp`; phía sau đã có luồng trực tiếp.
         if (type !== 'init' && type !== 'forward') return callback([], false)
         if (type === 'init') setState('loading')
-        feed.getBars(symbol.ticker, toPeriod(period), { before: timestamp ?? undefined, limit: PAGE }).then(
+        // Mở một sự kiện cũ hơn trang đầu thì tải đủ tới nến của nó, dư 100 nến làm ngữ cảnh.
+        const { focusMs } = latest.current
+        const limit =
+          type === 'init' && focusMs !== null
+            ? Math.max(PAGE, Math.ceil((Date.now() - focusMs) / (PERIOD_MINUTES[toPeriod(period)] * MINUTE_MS)) + 100)
+            : PAGE
+        feed.getBars(symbol.ticker, toPeriod(period), { before: timestamp ?? undefined, limit }).then(
           (bars) => {
-            callback(bars.map(toKLine), { forward: bars.length === PAGE, backward: false })
+            callback(bars.map(toKLine), { forward: bars.length === limit, backward: false })
             if (type === 'init') {
               setState(bars.length ? 'ready' : 'empty')
               setLoaded((n) => n + 1)
@@ -162,7 +165,10 @@ export function KChart(props: KChartProps) {
         )
       },
       subscribeBar: ({ symbol, period, callback }) => {
-        unsubscribe = feed.onBar(symbol.ticker, toPeriod(period), (bar) => callback(toKLine(bar)))
+        unsubscribe = feed.onBar(symbol.ticker, toPeriod(period), (bar) => {
+          callback(toKLine(bar))
+          if (bar.closed) setClosedAt(bar.window_start_ms)
+        })
       },
       unsubscribeBar: () => unsubscribe(),
     })
@@ -191,8 +197,12 @@ export function KChart(props: KChartProps) {
   }, [props.period])
 
   useEffect(() => {
-    if (chartRef.current) applyIndicators(chartRef.current, props.indicators)
-  }, [props.indicators])
+    const chart = chartRef.current
+    if (!chart) return
+    applyIndicators(chart, props.indicators, props.period)
+    // Chừa chỗ bên phải cho 15 phút dự báo.
+    chart.setOffsetRightDistance(props.period === '1m' ? 160 : 80)
+  }, [props.indicators, props.period])
 
   // Vẽ lại điểm đánh dấu khi dữ liệu nến vừa tải xong hoặc danh sách cảnh báo đổi.
   useEffect(() => {
@@ -201,16 +211,38 @@ export function KChart(props: KChartProps) {
     chart.removeOverlay({ groupId: ALERT_GROUP })
     const bars = new Map(chart.getDataList().map((bar) => [bar.timestamp, bar]))
     chart.createOverlay(
-      alertMarkers(props.alerts, bars, props.period).map(({ timestamp, value, text, color }) => ({
-        name: 'simpleAnnotation',
+      alertMarkers(props.alerts, bars, props.period).map(({ alert_type, timestamp, value, text, color }) => ({
         groupId: ALERT_GROUP,
         lock: true,
         points: [{ timestamp, value }],
-        extendData: text,
-        styles: { line: { color }, polygon: { color }, text: { color: '#09090b', backgroundColor: color, family: MONO, size: 10 } },
+        ...(alert_type === 'VOLUME_SPIKE'
+          ? {
+              name: 'simpleAnnotation',
+              extendData: text,
+              styles: { line: { color }, polygon: { color }, text: { color: '#09090b', backgroundColor: color, family: MONO, size: 10 } },
+            }
+          : { name: alert_type === 'WHALE' ? 'whaleMarker' : 'mlMarker', extendData: { text, color } }),
       })),
     )
   }, [props.alerts, props.period, state, loaded])
+
+  // Nón dự báo xuất phát từ nến đã đóng gần nhất, nên vẽ lại mỗi khi có nến đóng.
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart || state !== 'ready') return
+    chart.removeOverlay({ groupId: FORECAST_GROUP })
+    if (props.period !== '1m') return
+    const last = chart.getDataList().findLast((bar) => bar.closed)
+    const forecast = last && forecastPoints(last as unknown as Bar)
+    if (!forecast) return
+    const { from, to, low, high } = forecast
+    chart.createOverlay({
+      name: 'forecast',
+      groupId: FORECAST_GROUP,
+      lock: true,
+      points: [from, to, { timestamp: to.timestamp, value: low }, { timestamp: to.timestamp, value: high }],
+    })
+  }, [props.period, state, loaded, closedAt])
 
   useEffect(() => {
     if (state === 'ready' && props.focusMs !== null) chartRef.current?.scrollToTimestamp(props.focusMs + 20 * PERIOD_MINUTES[props.period] * MINUTE_MS)

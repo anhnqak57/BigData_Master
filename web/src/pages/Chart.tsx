@@ -6,6 +6,7 @@ import { EventCard } from '@/components/chart/EventCard'
 import { IndicatorDialog } from '@/components/chart/IndicatorDialog'
 import { defaultIndicatorConfig, type IndicatorConfig } from '@/components/chart/indicators'
 import { KChart } from '@/components/chart/KChart'
+import { BAND_COLOR, FORECAST_COLOR } from '@/components/chart/layers'
 import { ModelCard } from '@/components/chart/ModelCard'
 import { WhaleCard } from '@/components/chart/WhaleCard'
 import { Caret, StateNote } from '@/components/parts'
@@ -51,6 +52,15 @@ function Stat({ label, value }: { label: string; value: string }) {
   )
 }
 
+function LegendItem({ color, label }: { color: string; label: string }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="h-0.5 w-2.5" style={{ backgroundColor: color }} />
+      {label}
+    </span>
+  )
+}
+
 function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null }) {
   const { symbol } = meta
   const navigate = useNavigate()
@@ -60,11 +70,9 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
   const [dialogOpen, setDialogOpen] = useState(false)
   const ticker = useAsync(() => feed.getTicker(symbol), [symbol, closed_ms])
 
-  const spikes = useMemo(
-    () => alerts.filter((alert) => alert.symbol === symbol && alert.alert_type === 'VOLUME_SPIKE'),
-    [alerts, symbol],
-  )
-  const whales = alerts.filter((alert) => alert.symbol === symbol && alert.alert_type === 'WHALE').slice(0, 6)
+  const own = useMemo(() => alerts.filter((alert) => alert.symbol === symbol), [alerts, symbol])
+  const spikes = own.filter((alert) => alert.alert_type === 'VOLUME_SPIKE')
+  const whales = own.filter((alert) => alert.alert_type === 'WHALE').slice(0, 6)
 
   // Mở từ một cảnh báo thì xem đúng sự kiện đó; mở thẳng thì xem lần đột biến gần nhất của cặp.
   const [picked, setPicked] = useState<number | null>(focusMs)
@@ -116,6 +124,16 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
                 ))}
               </TabsList>
             </Tabs>
+            <span className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
+              {period === '1m' ? (
+                <>
+                  <LegendItem color={FORECAST_COLOR} label="Giá dự báo" />
+                  <LegendItem color={BAND_COLOR} label="Khối lượng dự kiến" />
+                </>
+              ) : (
+                'Dự báo chỉ có ở khung 1m'
+              )}
+            </span>
             <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
               <span className="size-1.5 animate-pulse rounded-full bg-warning" />
               Nến cuối đang chạy, chưa đóng
@@ -126,13 +144,13 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
             pricePrecision={meta.price_precision}
             period={period}
             indicators={indicators}
-            alerts={spikes}
+            alerts={own}
             focusMs={focusMs}
             onSelectTime={selectCandle}
           />
         </section>
 
-        <aside className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto">
+        <aside className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
           <ModelCard symbol={symbol} closedMs={closed_ms} />
           <EventCard symbol={symbol} selectedMs={selectedMs} alert={selectedAlert} closedMs={closed_ms} />
           <WhaleCard symbol={symbol} whales={whales} />
