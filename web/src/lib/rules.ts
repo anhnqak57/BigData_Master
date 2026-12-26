@@ -62,7 +62,7 @@ export function newDraft(symbols: string[], template?: RuleTemplate): RuleDraft 
 
 export function describeConditions(rule: Pick<RuleDraft, 'join' | 'conditions'>): string {
   return rule.conditions
-    .map(({ metric, op, value }) => `${metric} ${op === '>=' ? '≥' : '≤'} ${value.toLocaleString('vi-VN', { maximumFractionDigits: 8 })}`)
+    .map(({ metric, op, value }) => `${metric} ${op === '>=' ? '≥' : '≤'} ${value.toLocaleString('vi-VN', { maximumFractionDigits: 20 })}`)
     .join(rule.join === 'and' ? ' VÀ ' : ' HOẶC ')
 }
 
