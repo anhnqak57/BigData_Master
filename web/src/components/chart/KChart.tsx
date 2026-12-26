@@ -174,11 +174,17 @@ export function KChart(props: KChartProps) {
     })
 
     let unsubscribe = () => {}
+    // Lượt tải của biểu đồ đã hủy hoặc của cặp, khung cũ có thể về muộn. KLineCharts không tự bỏ nó, nên phải bỏ ở đây.
+    let generation = 0
     chart.setDataLoader({
       getBars: ({ type, timestamp, symbol, period, callback }) => {
         // Nguồn dữ liệu chỉ có lịch sử về phía trước mốc `timestamp`; phía sau đã có luồng trực tiếp.
         if (type !== 'init' && type !== 'forward') return callback([], false)
-        if (type === 'init') setState('loading')
+        if (type === 'init') {
+          generation++
+          setState('loading')
+        }
+        const load = generation
         // Mở một sự kiện cũ hơn trang đầu thì tải đủ tới nến của nó, dư 100 nến làm ngữ cảnh.
         const { focusMs } = latest.current
         const limit =
@@ -187,6 +193,7 @@ export function KChart(props: KChartProps) {
             : PAGE
         feed.getBars(symbol.ticker, toPeriod(period), { before: timestamp ?? undefined, limit }).then(
           (bars) => {
+            if (load !== generation) return
             callback(bars.map(toKLine), { forward: bars.length === limit, backward: false })
             if (type === 'init') {
               setState(bars.length ? 'ready' : 'empty')
@@ -194,6 +201,7 @@ export function KChart(props: KChartProps) {
             }
           },
           () => {
+            if (load !== generation) return
             // Tải hỏng không phải là hết dữ liệu: giữ cờ `forward` để lần kéo sau tải lại trang cũ.
             callback([], { forward: type === 'forward', backward: false })
             if (type === 'init') setState('error')
@@ -218,6 +226,7 @@ export function KChart(props: KChartProps) {
     const observer = new ResizeObserver(() => chart.resize())
     observer.observe(host.current!)
     return () => {
+      generation++
       observer.disconnect()
       unsubscribe()
       redrawing = true
@@ -316,7 +325,10 @@ export function KChart(props: KChartProps) {
   }, [props.tool, state, loaded])
 
   useEffect(() => {
-    if (state === 'ready' && props.focusMs !== null) chartRef.current?.scrollToTimestamp(props.focusMs + 20 * PERIOD_MINUTES[props.period] * MINUTE_MS)
+    const chart = chartRef.current
+    // Trạng thái `ready` có thể là của lượt tải trước; KLineCharts ném lỗi khi cuộn trên danh sách rỗng.
+    if (state !== 'ready' || props.focusMs === null || !chart?.getDataList().length) return
+    chart.scrollToTimestamp(props.focusMs + 20 * PERIOD_MINUTES[props.period] * MINUTE_MS)
   }, [props.focusMs, props.period, state, loaded])
 
   return (
