@@ -85,7 +85,13 @@ export function Monitor() {
 
   return (
     <>
-      <Kpis overview={overview.data} />
+      {overview.error && !overview.data ? (
+        <StateNote onRetry={overview.reload} className="flex-none rounded-lg border bg-card">
+          Không tải được số tổng quan.
+        </StateNote>
+      ) : (
+        <Kpis overview={overview.data} />
+      )}
       <div className="flex min-h-0 flex-1 gap-4">
         <Card
           title="Tổng quan thị trường · z-score khối lượng theo phút"
@@ -100,7 +106,17 @@ export function Monitor() {
               {modelLine(models.data, 'm3_clusters', 'M3 silhouette', 'silhouette')}
             </p>
           ) : (
-            (clusters.error || models.error) && <p className="text-xs text-muted-foreground">Không tải được thông tin mô hình.</p>
+            (clusters.error || models.error) && (
+              <StateNote
+                className="flex-none py-0"
+                onRetry={() => {
+                  clusters.reload()
+                  models.reload()
+                }}
+              >
+                Không tải được thông tin mô hình.
+              </StateNote>
+            )
           )}
           {market.data ? (
             <Heatmap market={market.data} closedMs={closed_ms} span={HEATMAP_MINUTES} clusters={clusters.data ?? []} />
