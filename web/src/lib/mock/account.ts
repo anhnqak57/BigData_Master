@@ -26,6 +26,7 @@ const USERNAME = /^[a-z0-9_]{3,32}$/
 const MIN_PASSWORD_LENGTH = 8
 const MAX_ALERTS = 500
 const NO_ALERTS: RuleAlert[] = []
+const MODEL_METRICS = new Set(['anomaly_score', 'up_prob_15m', 'volume_forecast', 'volume_vs_forecast', 'price_forecast_15m'])
 
 const findUser = (doc: Doc, username: string | null) => doc.users.find((user) => user.username === username)
 
@@ -78,6 +79,13 @@ export function createAccountApi(
     ctx.publish()
   }
 
+  // Chưa có mô hình thì quy tắc cần tới nó chưa được xét: không ghi là đã xem, để lần mở sau còn chạy bù.
+  // Không có cụm nào nghĩa là chưa có mô hình.
+  const evaluable = (rule: StoredRule) =>
+    rule.enabled &&
+    (ctx.clusters().length > 0 ||
+      (rule.scope.type !== 'cluster' && !rule.conditions.some(({ metric }) => MODEL_METRICS.has(metric))))
+
   /** Đánh giá quy tắc đang bật của mọi tài khoản tới phút `seenMs`; mỗi lô nến theo thứ tự thời gian. */
   function evaluateBars(batches: Iterable<Bar[]>, seenMs: number): void {
     const doc = load()
@@ -85,7 +93,7 @@ export function createAccountApi(
       user,
       fresh: [] as RuleAlert[],
       rules: user.rules
-        .filter((rule) => rule.enabled)
+        .filter(evaluable)
         .map((rule) => ({ rule, symbols: new Set(scopeSymbols(rule.scope, ctx)), fromMs: unseenMs(rule) })),
     }))
     for (const bars of batches)
@@ -246,7 +254,7 @@ export function createAccountApi(
       const gaps = new Map<string, number>()
       for (const rule of load().users.flatMap((user) => user.rules)) {
         const fromMs = unseenMs(rule)
-        if (!rule.enabled || fromMs > closedMs) continue
+        if (!evaluable(rule) || fromMs > closedMs) continue
         for (const symbol of scopeSymbols(rule.scope, ctx))
           gaps.set(symbol, Math.min(fromMs, gaps.get(symbol) ?? fromMs))
       }
