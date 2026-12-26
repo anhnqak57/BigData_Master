@@ -1,54 +1,30 @@
-// Nguồn dữ liệu giả lập cho đợt 1 (đặc tả 11.5): sinh nến 1 phút cho 16 cặp ngay trong trình duyệt,
+// Nguồn dữ liệu giả lập cho đợt 1 (đặc tả 11.5): ghép nến 1 phút của 16 cặp ngay trong trình duyệt,
 // đóng vai Speed (bảng chỉ số, cảnh báo) cho tới khi có Backend web. Không phải dữ liệu thị trường.
 import type { Feed, Snapshot, SymbolMeta } from '../feed'
 import { createAccountApi, type MockStorage } from './account'
 import { createHistoryApi } from './history'
 import { later, type MockContext } from './shared'
-import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type Overview, type Period, type Ticker } from '../types'
-import { aggregate, evaluate, withMetrics, type RawBar } from './rule'
-
-// [cặp, giá khởi điểm, khối lượng USDT mỗi phút, biến động % mỗi phút]
-const SYMBOLS: [string, number, number, number][] = [
-  ['BTCUSDT', 44_500, 900_000, 0.04],
-  ['ETHUSDT', 2_400, 520_000, 0.05],
-  ['BNBUSDT', 310, 140_000, 0.05],
-  ['XRPUSDT', 0.62, 160_000, 0.06],
-  ['TRXUSDT', 0.105, 60_000, 0.04],
-  ['SOLUSDT', 98, 300_000, 0.08],
-  ['ADAUSDT', 0.52, 90_000, 0.07],
-  ['LINKUSDT', 15.2, 80_000, 0.08],
-  ['LTCUSDT', 72, 60_000, 0.07],
-  ['AVAXUSDT', 36, 85_000, 0.09],
-  ['DOTUSDT', 7.1, 50_000, 0.08],
-  ['DOGEUSDT', 0.082, 150_000, 0.12],
-  ['SHIBUSDT', 0.0000098, 70_000, 0.13],
-  ['PEPEUSDT', 0.0000012, 110_000, 0.15],
-  ['SUIUSDT', 1.3, 95_000, 0.12],
-  ['WIFUSDT', 0.35, 75_000, 0.14],
-]
+import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type CoinCluster, type Overview, type Period, type Ticker } from '../types'
+import { clusterCoins, modelRegistry, scoreBar } from './models'
+import { aggregate, BASELINE_BARS, COOLDOWN_MS, evaluate, withMetrics } from './rule'
+import { PAIRS, series, WHALE_THRESHOLD, type Minute } from './series'
 
 // 48 giờ để so được "hôm nay với hôm qua" và "24 giờ với 24 giờ trước".
 const HISTORY_MINUTES = 2 * 1440
 const DAY_MS = 1440 * MINUTE_MS
 const HOUR_MS = 60 * MINUTE_MS
-const SPIKE_CHANCE = 0.004
-const WHALE_THRESHOLD = 500_000
+// Cùng cửa sổ trực tiếp thành 30 ngày.
+const ARCHIVE_MS = 28 * DAY_MS
 
 interface SymbolState {
   meta: SymbolMeta
-  price: number
-  baseVolume: number
-  volatility: number
+  source: Generator<Minute, never>
+  /** 60 nến ngay trước cửa sổ trực tiếp, để nến đầu cửa sổ đã đủ lịch sử. */
+  warm: Bar[]
   /** Nến 1 phút đã đóng, cũ trước mới sau. */
   bars: Bar[]
   /** Nến của phút hiện tại, đã sinh sẵn; nến đang chạy là một phần của nó theo thời gian đã trôi. */
-  target: RawBar
-  /** Giá trị lệnh lớn nhất của phút hiện tại nếu đủ ngưỡng cá voi, kèm bên chủ động. */
-  whale: { quote: number; buy: boolean } | null
-}
-
-function gauss(): number {
-  return Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random())
+  next: Minute
 }
 
 function floorMinute(ms: number): number {
@@ -60,41 +36,9 @@ function precisionOf(price: number): number {
   return Math.max(2, 4 - Math.floor(Math.log10(price)))
 }
 
-type Seed = Pick<SymbolState, 'meta' | 'price' | 'baseVolume' | 'volatility'>
-
-/** Sinh nến của phút `minuteMs`, nối tiếp từ giá đóng cửa hiện tại của cặp. */
-function nextTarget(state: Seed, minuteMs: number): Pick<SymbolState, 'target' | 'whale' | 'price'> {
-  const spike = Math.random() < SPIKE_CHANCE
-  const largeOrders = spike && Math.random() < 0.5
-  const side = Math.random() < 0.5 ? 1 : -1
-  const volumeMult = Math.exp(gauss() * 0.3) * (spike ? 4 + Math.random() * 8 : 1)
-  // Đột biến kiểu lệnh lớn giữ số lệnh gần mức thường; kiểu đám đông thì số lệnh tăng theo khối lượng.
-  const countMult = Math.exp(gauss() * 0.15) * (spike ? (largeOrders ? 1.2 : volumeMult) : Math.sqrt(volumeMult))
-  const returnPct = gauss() * state.volatility + (spike ? side * state.volatility * (2 + Math.random() * 3) : 0)
-  const open = state.price
-  const close = open * (1 + returnPct / 100)
-  const wick = () => (Math.abs(gauss()) * state.volatility) / 200
-  const quote_volume = state.baseVolume * volumeMult
-  const buyRatio = Math.min(0.95, Math.max(0.05, 0.5 + gauss() * 0.06 + (spike ? side * 0.22 : 0)))
-  const target: RawBar = {
-    symbol: state.meta.symbol,
-    window_start_ms: minuteMs,
-    open,
-    close,
-    high: Math.max(open, close) * (1 + wick()),
-    low: Math.min(open, close) * (1 - wick()),
-    quote_volume,
-    trade_count: Math.max(1, Math.round((state.baseVolume / 450) * countMult)),
-    taker_buy_quote_volume: quote_volume * buyRatio,
-  }
-  const largest = quote_volume * 0.4
-  const whale = largeOrders && largest >= WHALE_THRESHOLD ? { quote: largest, buy: side > 0 } : null
-  return { target, whale, price: close }
-}
-
 /** Nến đang chạy: phần `fraction` (0..1) của nến đã sinh sẵn cho phút hiện tại. */
 function runningBar(state: SymbolState, fraction: number): Bar {
-  const { target } = state
+  const target = state.next.raw
   const wiggle = (target.high - target.low) * 0.25 * Math.sin(fraction * 11) * (1 - fraction)
   const close = target.open + (target.close - target.open) * fraction + wiggle
   return {
@@ -105,41 +49,82 @@ function runningBar(state: SymbolState, fraction: number): Bar {
     quote_volume: target.quote_volume * fraction,
     trade_count: Math.round(target.trade_count * fraction),
     taker_buy_quote_volume: target.taker_buy_quote_volume * fraction,
-    history_bars: Math.min(state.bars.length, 60),
+    history_bars: BASELINE_BARS,
     return_pct: null,
     closed: false,
   }
 }
 
-export function createMockFeed({ storage = localStorage }: { models?: boolean; storage?: MockStorage } = {}): Feed {
+export function createMockFeed({
+  models = true,
+  storage = localStorage,
+}: { models?: boolean; storage?: MockStorage } = {}): Feed {
   const states = new Map<string, SymbolState>()
   const lastAlertMs = new Map<string, number>()
   const listeners = new Set<() => void>()
   const barListeners = new Set<{ symbol: string; period: Period; listener: (bar: Bar) => void }>()
   let alerts: Alert[] = []
   let currentMinute = floorMinute(Date.now()) - HISTORY_MINUTES * MINUTE_MS
+  const liveStartMs = currentMinute
+  const archiveStartMs = liveStartMs - ARCHIVE_MS
+  // Mốc đầu chuỗi cố định trong ngày để hai lần tải trang cho cùng nến.
+  const todayMs = Math.floor(Date.now() / DAY_MS) * DAY_MS
+  const seriesStartMs = todayMs - 31 * DAY_MS
 
-  for (const [symbol, price, baseVolume, volatility] of SYMBOLS) {
-    const seed = { meta: { symbol, price_precision: precisionOf(price) }, price, baseVolume, volatility }
-    states.set(symbol, { ...seed, bars: [], ...nextTarget(seed, currentMinute) })
+  const closedBar = ({ raw }: Minute, history: Bar[]): Bar => {
+    const bar = withMetrics(raw, history)
+    if (models) scoreBar(bar, history)
+    return bar
   }
 
-  const liveStartMs = currentMinute
+  /** Nến đã đóng trong [fromMs, toMs) kèm 60 nến mồi đứng trước; `source` dừng ngay tại `toMs`. */
+  function replay(source: Generator<Minute, never>, fromMs: number, toMs: number): Bar[] {
+    // Thêm một phút để cả 60 nến mồi đều có return_pct.
+    const warmMs = fromMs - (BASELINE_BARS + 1) * MINUTE_MS
+    const bars: Bar[] = []
+    for (let ms = seriesStartMs; ms < toMs; ms += MINUTE_MS) {
+      const minute = source.next().value
+      if (ms >= warmMs) bars.push(closedBar(minute, bars))
+    }
+    return bars.slice(1)
+  }
+
+  for (const pair of PAIRS) {
+    const [symbol, price] = pair
+    const source = series(pair, seriesStartMs)
+    const warm = replay(source, liveStartMs, liveStartMs)
+    // Mồi cooldown để cảnh báo đầu cửa sổ không lặp lại cảnh báo ngay trước đó.
+    for (const bar of warm) evaluate(bar, lastAlertMs)
+    const meta = { symbol, price_precision: precisionOf(price) }
+    states.set(symbol, { meta, source, warm, bars: [], next: source.next().value })
+  }
+
   const stateOf = (symbol: string): SymbolState => {
     const state = states.get(symbol)
     if (!state) throw new Error(`Không có cặp ${symbol}`)
     return state
   }
+  // Kho không đổi theo thời gian nên giữ được bản gần nhất; chỉ một cặp để khỏi tốn bộ nhớ.
+  let cached: { symbol: string; bars: Bar[] } | undefined
+  function archive(symbol: string): Bar[] {
+    if (cached?.symbol === symbol) return cached.bars
+    const pair = PAIRS.find(([name]) => name === symbol)
+    if (!pair) throw new Error(`Không có cặp ${symbol}`)
+    const bars = replay(series(pair, seriesStartMs), archiveStartMs, liveStartMs).slice(BASELINE_BARS)
+    cached = { symbol, bars }
+    return bars
+  }
+
+  let clusters: CoinCluster[] = []
   const ctx: MockContext = {
     symbols: () => [...states.values()].map((state) => state.meta),
     closedMs: () => currentMinute - MINUTE_MS,
-    // Chưa có kho lưu trữ: khoảng [archiveStartMs, liveStartMs) rỗng.
-    archiveStartMs: liveStartMs,
+    archiveStartMs,
     liveStartMs,
-    archive: () => [],
+    archive,
     live: (symbol) => stateOf(symbol).bars,
     alerts: () => alerts,
-    clusters: () => [],
+    clusters: () => clusters,
     publish: () => publish(snapshot.status),
   }
   const account = createAccountApi(ctx, storage)
@@ -156,23 +141,25 @@ export function createMockFeed({ storage = localStorage }: { models?: boolean; s
   function closeMinute(): void {
     const closedBars: Bar[] = []
     for (const state of states.values()) {
-      const bar = withMetrics(state.target, state.bars)
+      const { whale } = state.next
+      const history = state.bars.length < BASELINE_BARS ? [...state.warm, ...state.bars] : state.bars
+      const bar = closedBar(state.next, history)
       // shortcut: không cắt nến cũ vì live() hứa giữ từ liveStartMs; cắt khi một tab cần chạy nhiều ngày.
       state.bars.push(bar)
       closedBars.push(bar)
 
       const fresh = evaluate(bar, lastAlertMs)
-      if (state.whale) {
-        const key = `WHALE|${bar.symbol}`
-        lastAlertMs.set(key, bar.window_start_ms)
+      const whaleKey = `WHALE|${bar.symbol}`
+      if (whale && bar.window_start_ms - (lastAlertMs.get(whaleKey) ?? -Infinity) >= COOLDOWN_MS) {
+        lastAlertMs.set(whaleKey, bar.window_start_ms)
         fresh.push({
-          alert_id: `${key}|${bar.window_start_ms}`,
+          alert_id: `${whaleKey}|${bar.window_start_ms}`,
           alert_type: 'WHALE',
           symbol: bar.symbol,
           event_time_ms: bar.window_start_ms,
-          severity: state.whale.quote >= 2 * WHALE_THRESHOLD ? 'high' : 'medium',
-          direction: state.whale.buy ? 'buy' : 'sell',
-          metrics: { quote_quantity: state.whale.quote, vwap: bar.close, threshold: WHALE_THRESHOLD },
+          severity: whale.quote >= 2 * WHALE_THRESHOLD ? 'high' : 'medium',
+          direction: whale.buy ? 'buy' : 'sell',
+          metrics: { quote_quantity: whale.quote, vwap: bar.close, threshold: WHALE_THRESHOLD },
         })
       }
       if (fresh.length) alerts = [...fresh, ...alerts]
@@ -184,7 +171,7 @@ export function createMockFeed({ storage = localStorage }: { models?: boolean; s
         const bucket = aggregate(state.bars.filter((b) => b.window_start_ms >= start), PERIOD_MINUTES[sub.period])
         sub.listener(bucket[bucket.length - 1])
       }
-      Object.assign(state, nextTarget(state, currentMinute + MINUTE_MS))
+      state.next = state.source.next().value
     }
     currentMinute += MINUTE_MS
     account.onMinuteClosed(closedBars)
@@ -223,6 +210,8 @@ export function createMockFeed({ storage = localStorage }: { models?: boolean; s
 
   // Sinh lịch sử ngay khi tạo; tick đầu tiên chuyển trạng thái sang "live".
   while (currentMinute < floorMinute(Date.now())) closeMinute()
+  // M3 chạy theo ngày (đặc tả 6.2) nên chỉ phân cụm một lần lúc khởi động.
+  if (models) clusters = clusterCoins(new Map([...states].map(([symbol, state]) => [symbol, state.bars])), alerts)
   snapshot = snapshotOf(snapshot.status)
   setInterval(tick, 1000)
   setTimeout(tick, 0)
@@ -230,7 +219,7 @@ export function createMockFeed({ storage = localStorage }: { models?: boolean; s
   return {
     ...createHistoryApi(ctx),
     ...account,
-    getModels: () => later(() => []),
+    getModels: () => later(() => (models ? modelRegistry(todayMs - 3 * HOUR_MS) : [])),
     getClusters: () => later(ctx.clusters),
     subscribe(listener) {
       listeners.add(listener)
@@ -238,10 +227,16 @@ export function createMockFeed({ storage = localStorage }: { models?: boolean; s
     },
     getSnapshot: () => snapshot,
     symbols: ctx.symbols,
-    getBars: (symbol, period, { before, limit = 1500 } = {}) =>
+    getBars: (symbol, period, { before = Infinity, limit = 1500 } = {}) =>
       later(() => {
-        const bars = withRunning(stateOf(symbol), period, Date.now())
-        return (before === undefined ? bars : bars.filter((bar) => bar.window_start_ms < before)).slice(-limit)
+        const state = stateOf(symbol)
+        const recent = [...state.bars, runningBar(state, Math.min(1, Math.max(0, (Date.now() - currentMinute) / MINUTE_MS)))]
+        const pick = (minutes: Bar[]) =>
+          aggregate(minutes, PERIOD_MINUTES[period]).filter((bar) => bar.window_start_ms < before)
+        let bars = pick(recent)
+        // "<=" vì khung gộp đầu cửa sổ trực tiếp có thể thiếu phút; chỉ đụng kho khi thật sự cần.
+        if (bars.length <= limit) bars = pick([...archive(symbol), ...recent])
+        return bars.slice(-limit)
       }),
     onBar(symbol, period, listener) {
       const sub = { symbol, period, listener }
