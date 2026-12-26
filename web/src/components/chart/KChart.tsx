@@ -3,9 +3,9 @@ import { dispose, init, registerIndicator, registerLocale, type Chart, type KLin
 import { useEffect, useRef, useState } from 'react'
 import { StateNote } from '@/components/parts'
 import { feed } from '@/lib/feed'
-import { num } from '@/lib/format'
 import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type Period } from '@/lib/types'
 import { INDICATORS, type IndicatorConfig } from './indicators'
+import { alertMarkers } from './markers'
 
 const PAGE = 1500
 const ALERT_GROUP = 'alerts'
@@ -199,24 +199,16 @@ export function KChart(props: KChartProps) {
     const chart = chartRef.current
     if (!chart || state !== 'ready') return
     chart.removeOverlay({ groupId: ALERT_GROUP })
-    const span = PERIOD_MINUTES[props.period] * MINUTE_MS
-    const highs = new Map(chart.getDataList().map((bar) => [bar.timestamp, bar.high]))
+    const bars = new Map(chart.getDataList().map((bar) => [bar.timestamp, bar]))
     chart.createOverlay(
-      props.alerts.flatMap((alert) => {
-        const timestamp = Math.floor(alert.event_time_ms / span) * span
-        const high = highs.get(timestamp)
-        if (high === undefined) return []
-        // Mức độ có màu riêng, không dùng lại xanh và đỏ của giá (đặc tả 3.1).
-        const color = alert.severity === 'high' ? '#f87171' : '#fbbf24'
-        return {
-          name: 'simpleAnnotation',
-          groupId: ALERT_GROUP,
-          lock: true,
-          points: [{ timestamp, value: high }],
-          extendData: `z = ${num(alert.metrics.volume_z, 1)}`,
-          styles: { line: { color }, polygon: { color }, text: { color: '#09090b', backgroundColor: color, family: MONO, size: 10 } },
-        }
-      }),
+      alertMarkers(props.alerts, bars, props.period).map(({ timestamp, value, text, color }) => ({
+        name: 'simpleAnnotation',
+        groupId: ALERT_GROUP,
+        lock: true,
+        points: [{ timestamp, value }],
+        extendData: text,
+        styles: { line: { color }, polygon: { color }, text: { color: '#09090b', backgroundColor: color, family: MONO, size: 10 } },
+      })),
     )
   }, [props.alerts, props.period, state, loaded])
 
