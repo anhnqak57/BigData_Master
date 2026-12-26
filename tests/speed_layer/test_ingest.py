@@ -34,6 +34,21 @@ def test_parse_raw_binance_trade(spark):
     assert [(r.symbol, r.trade_id) for r in rows] == [("ETHUSDT", 1)]
 
 
+def test_parse_crawler_record(spark):
+    # Bản ghi của crawler/binance_crawler.py (REST /api/v3/trades), khi crawl layer đẩy thẳng lên Kafka.
+    record = {"source": "binance_spot", "type": "trade", "symbol": "ETHUSDT", "fetched_at_ms": 1797387190000,
+              "data": {"trade_id": 99, "trade_time_ms": 1797387180123, "price": "1400.50", "quantity": "2",
+                       "quote_quantity": "2801.00", "buyer_is_maker": False}}
+    kline = {**record, "type": "kline", "data": {"open_time_ms": 1797387180000, "open": "1400"}}
+
+    rows = parse_trades(_raw(spark, [json.dumps(record), json.dumps(kline)])).collect()
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row.symbol, row.trade_id, row.price, row.quantity, row.buyer_is_maker) == ("ETHUSDT", 99, 1400.5, 2.0, False)
+    assert row.quote_quantity == 2801.0
+
+
 def test_parse_accepts_binary_value(spark):
     raw = spark.createDataFrame([(bytearray(envelope(trade_payload()), "utf-8"),)], "value binary")
 

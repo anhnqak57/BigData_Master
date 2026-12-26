@@ -4,9 +4,20 @@ from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 from pyspark.sql.types import BooleanType, LongType, StringType, StructField, StructType
 
-# Envelope do crawl layer tạo (crawl_layer/schema.py). Chỉ cần payload_json,
-# các trường còn lại của envelope không tham gia tính toán.
+# Envelope có payload Binance trong payload_json (producer WebSocket); các trường khác không dùng.
 ENVELOPE_SCHEMA = StructType([StructField("payload_json", StringType())])
+# Bản ghi của crawler/binance_crawler.py (REST /api/v3/trades): {"type":"trade","symbol":..,"data":{...}}.
+CRAWLER_SCHEMA = StructType([
+    StructField("type", StringType()),
+    StructField("symbol", StringType()),
+    StructField("data", StructType([
+        StructField("trade_id", LongType()),
+        StructField("trade_time_ms", LongType()),
+        StructField("price", StringType()),
+        StructField("quantity", StringType()),
+        StructField("buyer_is_maker", BooleanType()),
+    ])),
+])
 
 # Payload gốc của Binance trade stream. p và q là chuỗi số để giữ nguyên độ chính xác.
 TRADE_SCHEMA = StructType([
@@ -37,8 +48,8 @@ TRADE_COLUMNS = ("symbol", "trade_id", "price", "quantity", "quote_quantity",
 def parse_trades(raw: DataFrame) -> DataFrame:
     """Chuyển message Kafka thành bảng giao dịch đã chuẩn hóa.
 
-    raw cần cột value (binary hoặc string). Message có thể là envelope của crawl layer
-    (dữ liệu Binance nằm trong payload_json) hoặc chính payload Binance.
+    raw cần cột value (binary hoặc string). Message có thể là payload Binance thô, envelope có
+    payload Binance trong payload_json, hoặc bản ghi của crawler/binance_crawler.py (CRAWLER_SCHEMA).
     Bản ghi không parse được, không phải trade, thiếu trường, có giá/khối lượng không dương
     hoặc không hữu hạn (NaN, Infinity), hoặc có thời điểm khớp ngoài khoảng hợp lệ bị loại bỏ
     thay vì làm dừng query. Nếu raw có cột timestamp của Kafka, giao dịch có thời điểm khớp
@@ -52,19 +63,23 @@ def parse_trades(raw: DataFrame) -> DataFrame:
     # Binance có cả "t" (mã giao dịch) và "T" (thời điểm khớp); Spark mặc định không phân biệt
     # hoa thường nên truy cập theo tên bị lỗi AMBIGUOUS_REFERENCE. Cast struct đổi tên theo vị trí.
     trade = F.from_json(payload_text, TRADE_SCHEMA).cast(_RENAMED_TRADE_TYPE)
+    crawler = F.from_json(text, CRAWLER_SCHEMA)
+
+    def field(name):  # payload Binance trước, bản ghi crawler sau; mỗi message chỉ khớp một dạng
+        return F.coalesce(F.col(f"tr.{name}"), F.col(f"cr.{name}" if name == "symbol" else f"cr.data.{name}"))
 
     kafka_time = [F.col("timestamp").alias("kafka_time")] if "timestamp" in raw.columns else []
-    parsed = raw.select(trade.alias("tr"), *kafka_time).select(
-        F.upper(F.trim(F.col("tr.symbol"))).alias("symbol"),
-        F.col("tr.trade_id").alias("trade_id"),
+    parsed = raw.select(trade.alias("tr"), crawler.alias("cr"), *kafka_time).select(
+        F.upper(F.trim(field("symbol"))).alias("symbol"),
+        field("trade_id").alias("trade_id"),
         # try_cast: ở chế độ ANSI mặc định của Spark 4, cast chuỗi hỏng sẽ ném lỗi và dừng query.
-        F.col("tr.price").try_cast("double").alias("price"),
-        F.col("tr.quantity").try_cast("double").alias("quantity"),
-        F.col("tr.buyer_is_maker").alias("buyer_is_maker"),
+        field("price").try_cast("double").alias("price"),
+        field("quantity").try_cast("double").alias("quantity"),
+        field("buyer_is_maker").alias("buyer_is_maker"),
         # Kiểm tra khoảng trước khi đổi kiểu: T quá lớn làm timestamp_millis ném DATETIME_OVERFLOW.
-        F.when(F.col("tr.trade_time_ms").between(_MIN_TRADE_TIME_MS, _MAX_TRADE_TIME_MS),
-               F.timestamp_millis(F.col("tr.trade_time_ms"))).alias("trade_time"),
-        F.col("tr.event_type").alias("event_type"),
+        F.when(field("trade_time_ms").between(_MIN_TRADE_TIME_MS, _MAX_TRADE_TIME_MS),
+               F.timestamp_millis(field("trade_time_ms"))).alias("trade_time"),
+        F.coalesce(F.col("tr.event_type"), F.col("cr.type")).alias("event_type"),
         *(["kafka_time"] if kafka_time else []),
     )
     valid = (
