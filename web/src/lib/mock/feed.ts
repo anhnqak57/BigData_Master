@@ -127,7 +127,33 @@ export function createMockFeed({
     clusters: () => clusters,
     publish: () => publish(snapshot.status),
   }
-  const account = createAccountApi(ctx, storage)
+  // Cụm của ngày D tính từ nến ngày D-1, nên lùi từng ngày trong cửa sổ trực tiếp để tìm ngày cặp vào cụm.
+  let joinedMs: Map<string, number> | undefined
+  function memberSinceMs(symbol: string): number {
+    if (!joinedMs) {
+      joinedMs = new Map(clusters.map((coin) => [coin.symbol, todayMs]))
+      const firstDayMs = Math.floor(liveStartMs / DAY_MS) * DAY_MS
+      // Sinh lại nến tốn thời gian nên chỉ làm khi có quy tắc theo cụm cần tới.
+      const past = PAIRS.map(
+        (pair) => [pair[0], replay(series(pair, seriesStartMs), firstDayMs - DAY_MS, todayMs - DAY_MS)] as const,
+      )
+      for (let dayMs = todayMs - DAY_MS; dayMs >= firstDayMs; dayMs -= DAY_MS) {
+        const market = new Map(
+          past.map(([name, bars]) => [
+            name,
+            bars.filter((bar) => bar.window_start_ms >= dayMs - DAY_MS && bar.window_start_ms < dayMs),
+          ]),
+        )
+        // Cụm chỉ xếp theo độ biến động nên không cần cảnh báo.
+        for (const then of clusterCoins(market, [])) {
+          const same = clusters.some((now) => now.symbol === then.symbol && now.cluster === then.cluster)
+          if (same && joinedMs.get(then.symbol) === dayMs + DAY_MS) joinedMs.set(then.symbol, dayMs)
+        }
+      }
+    }
+    return joinedMs.get(symbol) ?? todayMs
+  }
+  const account = createAccountApi(ctx, storage, memberSinceMs)
 
   const snapshotOf = (status: Snapshot['status']): Snapshot => ({
     status,
