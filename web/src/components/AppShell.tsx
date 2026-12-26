@@ -4,10 +4,12 @@ import mark from '@/assets/mark.svg'
 import { IS_MOCK, useFeed } from '@/lib/feed'
 import { timeSeconds } from '@/lib/format'
 
-// Đợt 1 mới có hai màn. Quy tắc, Lịch sử và Mô hình thêm vào đây khi màn tương ứng được dựng (đặc tả 3.2, 11.5).
 const NAV = [
   { to: '/', label: 'Giám sát' },
   { to: '/chart', label: 'Biểu đồ' },
+  { to: '/rules', label: 'Quy tắc' },
+  { to: '/history', label: 'Lịch sử' },
+  { to: '/models', label: 'Mô hình' },
 ]
 
 function LiveStatus() {
@@ -27,7 +29,7 @@ function LiveStatus() {
 }
 
 export function AppShell() {
-  const { status } = useFeed()
+  const { status, session } = useFeed()
   return (
     <div className="flex h-dvh min-w-[1280px] flex-col">
       <header className="flex h-12 shrink-0 items-center gap-6 border-b bg-background px-5">
@@ -56,6 +58,12 @@ export function AppShell() {
           <span className="shrink-0 rounded-full border px-2 py-0.5 text-[11px] text-muted-foreground">Dữ liệu giả lập</span>
         )}
         <LiveStatus />
+        <NavLink
+          to={session ? '/account' : '/login'}
+          className="shrink-0 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+        >
+          {session ? session.username : 'Đăng nhập'}
+        </NavLink>
       </header>
       {status.state === 'offline' && (
         <p className="shrink-0 border-b bg-severity-medium-bg px-5 py-1.5 text-xs text-severity-medium">
