@@ -1,5 +1,6 @@
 """Một lần chạy Batch trên hai tháng lịch đã đóng, kết thúc trước END_DATE (UTC)."""
 
+import argparse
 import os
 import time
 from datetime import date, datetime, timezone
@@ -7,6 +8,7 @@ from datetime import date, datetime, timezone
 from pymongo import MongoClient
 from pyspark.sql import SparkSession, functions as F
 
+from analytics_jobs import JOBS, analyze
 from features import baseline, events, features
 from models import clusters, train
 from storage import aggregate, publish, read_history
@@ -36,6 +38,9 @@ def run(spark, end, counts):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--job", choices=("all", "analytics", *JOBS), default="all")
+    job = parser.parse_args().job
     started = datetime.now(timezone.utc)
     end = date.fromisoformat(os.getenv("END_DATE") or str(started.date()))
     spark = (SparkSession.builder.appName("BinanceBatch").config("spark.sql.session.timeZone", "UTC")
@@ -45,11 +50,14 @@ if __name__ == "__main__":
     status = "failed"
     timer = time.monotonic()
     try:
-        run(spark, end, counts)
+        if job == "all":
+            run(spark, end, counts)
+            spark.catalog.clearCache()
+        analyze(spark, end, counts, "analytics" if job == "all" else job)
         status = "success"
     finally:
         with MongoClient(os.environ["MONGO_URI"]) as client:
-            client.crypto.batch_runs.insert_one(dict(started_at=started, end_exclusive=str(end),
+            client.crypto.batch_runs.insert_one(dict(job=job, started_at=started, end_exclusive=str(end),
                                                       duration_s=time.monotonic()-timer,
                                                       status=status, counts=counts))
         spark.stop()
