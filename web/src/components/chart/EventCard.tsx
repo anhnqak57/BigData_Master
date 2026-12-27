@@ -2,7 +2,7 @@
 import { Card, KeyValueRow, SeverityBadge, StateNote } from '@/components/parts'
 import { feed } from '@/lib/feed'
 import { alertDetail, alertLabel, dayTime, DIRECTION_TEXT, num, signedPct } from '@/lib/format'
-import { MINUTE_MS, type Alert, type SpikeKind } from '@/lib/types'
+import { MINUTE_MS, type Alert, type RuleAlert, type SpikeKind } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
 
 /** H2: giá đã đi đâu sau các đột biến cùng cặp, hướng và kiểu trước sự kiện này. */
@@ -38,6 +38,8 @@ export function EventCard(props: {
   alert: Alert | undefined
   /** Các cảnh báo còn lại của cùng phút. */
   others?: Alert[]
+  /** Cảnh báo quy tắc của người đăng nhập trong phút đang chọn (cùng cặp). */
+  ownAlerts?: RuleAlert[]
   closedMs: number
   /** Lịch sử đột biến cũ khi chưa tải được lần nào: lúc đó chưa thể nói là phút này không có cảnh báo. */
   history?: { error: boolean; reload: () => void }
@@ -63,7 +65,15 @@ export function EventCard(props: {
     const ratioTone = props.alert ? DIRECTION_TEXT[props.alert.direction] : undefined
     const times = (value: number | null) => (value === null ? '—' : `gấp ${num(value, 1)} lần`)
     const unknown = props.alert ? undefined : props.history
-    const none = !unknown ? 'Không có cảnh báo' : unknown.error ? 'Chưa biết' : 'Đang tải…'
+    const hasOwn = (props.ownAlerts?.length ?? 0) > 0
+    const none =
+      props.alert || hasOwn
+        ? undefined
+        : !unknown
+          ? 'Không có cảnh báo'
+          : unknown.error
+            ? 'Chưa biết'
+            : 'Đang tải…'
     body = (
       <div className="flex flex-col">
         {!b.closed && <p className="pb-2 text-xs text-warning">Nến đang chạy. Chỉ số so sánh có sau khi nến đóng.</p>}
@@ -81,7 +91,7 @@ export function EventCard(props: {
         <KeyValueRow label="Số lệnh" value={`${num(b.trade_count)}${b.trade_count_ratio === null ? '' : ` · ${times(b.trade_count_ratio)}`}`} />
         <KeyValueRow
           label="Hướng · Kiểu"
-          value={props.alert ? alertLabel(props.alert) : none}
+          value={props.alert ? alertLabel(props.alert) : (none ?? '—')}
           tone={props.alert ? ratioTone : 'text-muted-foreground'}
         />
         {props.alert && props.alert.alert_type !== 'VOLUME_SPIKE' && <p className="pb-1.5 text-right text-xs text-muted-foreground">{alertDetail(props.alert)}</p>}
@@ -104,6 +114,11 @@ export function EventCard(props: {
               <SeverityBadge level={other.severity} />
             </div>
             <span className="text-muted-foreground">{alertDetail(other)}</span>
+          </div>
+        ))}
+        {props.ownAlerts?.map((own) => (
+          <div key={own.alert_id} className="border-t py-1.5 text-xs text-muted-foreground">
+            {own.rule_name}
           </div>
         ))}
         {props.alert?.alert_type === 'VOLUME_SPIKE' && props.alert.kind && (
