@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Checkpoint của Spark Structured Streaming do speed layer tạo khi chạy
+checkpoints/
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Hệ điều hành và IDE
+.DS_Store
+.idea/
