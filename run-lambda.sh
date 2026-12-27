@@ -15,8 +15,8 @@ if [[ -n "$(docker compose ps -q --status running batch)" ]]; then
     exit 1
 fi
 docker compose config -q
-docker compose build crawler batch
-docker compose up -d --no-build trades batch
+docker compose build crawler batch serving
+docker compose up -d --no-build trades serving batch
 code=$(docker wait "$(docker compose ps -aq batch)")
 docker compose logs --tail 15 crawler sink batch
 exit "$code"

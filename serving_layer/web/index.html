@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Spikelens · Binance Spot</title>
+    <link rel="stylesheet" href="/main.css" />
+    <script defer src="/main.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="shell top">
+        <a href="#market" class="brand"
+          ><svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true">
+            <rect width="40" height="40" rx="11" fill="#51e3b2" />
+            <path
+              d="M6 23H12L17 10L23 30L28 17L31 23H34"
+              fill="none"
+              stroke="#071913"
+              stroke-width="3.3"
+              stroke-linejoin="round"
+            /></svg
+          >Spikelens</a
+        >
+        <nav>
+          <a href="#market"><i data-lucide="chart-candlestick"></i>Thị trường</a
+          ><a href="#insights"><i data-lucide="chart-no-axes-combined"></i>Phân tích</a
+          ><a href="#batch"><i data-lucide="layers"></i>Batch jobs</a>
+        </nav>
+        <div class="actions">
+          <span id="status" role="status">Đang kết nối</span
+          ><button id="refresh" aria-label="Làm mới dữ liệu" title="Làm mới dữ liệu">
+            <i data-lucide="refresh-cw"></i>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="shell">
+      <div id="error" role="alert" hidden></div>
+      <section id="market">
+        <div class="heading">
+          <h1>Thị trường <span class="tag">Binance Spot</span></h1>
+          <div class="time"><i data-lucide="clock-3"></i><span id="clock"></span></div>
+        </div>
+        <div class="grid main">
+          <article class="primary">
+            <div class="bar pair">
+              <div id="chosen"></div>
+              <div class="seg" id="mode">
+                <button data-mode="live" class="on">Trực tiếp</button
+                ><button data-mode="history">Lịch sử</button>
+              </div>
+            </div>
+            <div class="stats">
+              <div>
+                <div class="sub" id="priceLabel">Giá gần nhất · USDT</div>
+                <div class="price"><strong id="price">—</strong><span id="delta"></span></div>
+              </div>
+              <div>
+                <div class="sub">Cao nhất</div>
+                <b id="high">—</b>
+              </div>
+              <div>
+                <div class="sub">Thấp nhất</div>
+                <b id="low">—</b>
+              </div>
+              <div>
+                <div class="sub">Khối lượng · USDT</div>
+                <b id="volume">—</b>
+              </div>
+            </div>
+            <div class="bar tools">
+              <div class="row">
+                <div id="ranges" class="plain"></div>
+                <select id="indicator" aria-label="Chỉ báo" hidden>
+                  <option value="">Chỉ báo</option>
+                  <option value="ema">EMA 12/26</option>
+                  <option value="sma">SMA 20</option>
+                  <option value="boll">BOLL</option>
+                  <option value="rsi">RSI 14</option>
+                  <option value="macd">MACD</option>
+                </select>
+              </div>
+              <div class="row">
+                <div id="pages" hidden>
+                  <button id="older" title="Trang trước" aria-label="Trang trước">
+                    <i data-lucide="chevron-left"></i></button
+                  ><button id="newer" title="Trang sau" aria-label="Trang sau">
+                    <i data-lucide="chevron-right"></i>
+                  </button>
+                </div>
+                <div class="seg" id="kind">
+                  <button data-kind="line" class="on" title="Biểu đồ đường" aria-label="Biểu đồ đường">
+                    <i data-lucide="chart-line"></i></button
+                  ><button data-kind="candles" title="Biểu đồ nến" aria-label="Biểu đồ nến">
+                    <i data-lucide="chart-candlestick"></i>
+                  </button>
+                </div>
+                <button id="fit" title="Vừa khung" aria-label="Vừa khung">
+                  <i data-lucide="maximize"></i>
+                </button>
+              </div>
+            </div>
+            <div id="graph">
+              <div id="empty" class="empty">Đang tải giao dịch…</div>
+              <div id="tip" hidden></div>
+            </div>
+            <div class="foot"><span id="window"></span><span id="source"></span></div>
+          </article>
+          <article class="watch">
+            <div class="bar">
+              <h2>Danh sách theo dõi <small id="total"></small></h2>
+              <button id="sort" title="Sắp xếp theo biến động" aria-label="Sắp xếp theo biến động">
+                <i data-lucide="arrow-down-up"></i>
+              </button>
+            </div>
+            <div class="coin head">
+              <span>Cặp tiền</span><span>Giá USDT</span><span>Xu hướng</span><span>Thay đổi</span>
+            </div>
+            <div id="coins"></div>
+            <div class="foot">Theo giao dịch đã nhận · tối đa 60 phút</div>
+          </article>
+        </div>
+        <div class="grid bottom">
+          <article>
+            <div class="bar">
+              <h2><i data-lucide="arrow-left-right"></i>Giao dịch mới</h2>
+              <span class="sub" id="tapeLabel"></span>
+            </div>
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Giờ UTC</th>
+                    <th>Bên chủ động</th>
+                    <th>Giá USDT</th>
+                    <th>Số lượng</th>
+                    <th>Giá trị USDT</th>
+                  </tr>
+                </thead>
+                <tbody id="tape"></tbody>
+              </table>
+            </div>
+          </article>
+          <article>
+            <div class="bar">
+              <h2><i data-lucide="zap"></i>Đột biến khối lượng</h2>
+              <span class="tag">Batch</span>
+            </div>
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Thời điểm UTC</th>
+                    <th>Hướng</th>
+                    <th>Z-score</th>
+                    <th>Sau 15 phút</th>
+                  </tr>
+                </thead>
+                <tbody id="events"></tbody>
+              </table>
+            </div>
+            <div class="foot" id="eventNote"></div>
+          </article>
+        </div>
+      </section>
+      <section id="insights" hidden>
+        <div class="heading">
+          <h1>Phân tích thị trường</h1>
+          <div class="row">
+            <select id="focus" aria-label="Cặp phân tích"></select
+            ><select id="period" aria-label="Kỳ tương quan">
+              <option value="full">Toàn kỳ</option>
+              <option value="30d">30 ngày</option>
+              <option value="7d">7 ngày</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid main">
+          <article>
+            <div class="bar">
+              <h2>Tương quan lợi suất 5 phút</h2>
+              <span class="sub">Pearson</span>
+            </div>
+            <div id="heat" class="scroll"></div>
+            <div class="foot"><span>Chọn ô để xem hai mã</span><span id="pairInfo"></span></div>
+          </article>
+          <article>
+            <div class="bar">
+              <h2>Phân cụm coin</h2>
+              <span class="tag">K-Means</span>
+            </div>
+            <div id="clusters"></div>
+          </article>
+        </div>
+        <div class="grid bottom">
+          <article>
+            <div class="bar">
+              <h2>Giá trị giao dịch theo giờ UTC</h2>
+              <span class="sub">30 ngày · USDT</span>
+            </div>
+            <div id="baseline"></div>
+            <div class="foot">Trung vị và P95 của nến 1 phút · Trỏ vào cột để xem giá trị</div>
+          </article>
+          <article>
+            <div class="bar">
+              <h2>FP-Growth</h2>
+              <select id="pattern" aria-label="Loại phân tích">
+                <option value="rules">Luật kết hợp</option>
+                <option value="sets">Tập phổ biến</option>
+              </select>
+            </div>
+            <div id="patterns" class="scroll"></div>
+            <div class="foot">Đồng xuất hiện trong 5 phút · Không biểu thị quan hệ nhân quả</div>
+          </article>
+        </div>
+      </section>
+      <section id="batch" hidden>
+        <div class="heading">
+          <h1>Batch jobs</h1>
+          <span id="asof" class="sub"></span>
+        </div>
+        <div id="summary"></div>
+        <div class="grid bottom">
+          <article>
+            <div class="bar">
+              <h2>Đầu ra theo job</h2>
+              <select id="run" aria-label="Lượt chạy"></select>
+            </div>
+            <div id="output"></div>
+          </article>
+          <article>
+            <div class="bar">
+              <h2>Lịch sử chạy</h2>
+              <span class="tag">Spark</span>
+            </div>
+            <div id="runs" class="scroll"></div>
+            <div class="bar flow">
+              <h2>Luồng Crawler</h2>
+              <span class="tag">Kafka · crypto_trades</span>
+            </div>
+            <div id="rate"></div>
+            <div class="foot" id="rateNote"></div>
+          </article>
+        </div>
+        <article>
+          <div class="bar">
+            <h2>Đánh giá mô hình</h2>
+            <span class="sub">Phiên bản mới nhất</span>
+          </div>
+          <div id="models" class="scroll"></div>
+        </article>
+      </section>
+      <footer>
+        <span
+          >Spikelens · Binance Spot ·
+          <a href="https://www.tradingview.com/" target="_blank" rel="noopener"
+            >Lightweight Charts™ © TradingView, Inc.</a
+          ></span
+        ><a href="/docs" target="_blank" rel="noopener">Tài liệu API ↗</a>
+      </footer>
+    </main>
+  </body>
+</html>
