@@ -26,6 +26,7 @@ const USERNAME = /^[a-z0-9_]{3,32}$/
 const MIN_PASSWORD_LENGTH = 8
 const MAX_ALERTS = 500
 const NO_ALERTS: RuleAlert[] = []
+const MODEL_METRICS = new Set(['anomaly_score', 'up_prob_15m', 'volume_forecast', 'volume_vs_forecast', 'price_forecast_15m'])
 
 const findUser = (doc: Doc, username: string | null) => doc.users.find((user) => user.username === username)
 
@@ -57,6 +58,7 @@ export function createAccountApi(
   memberSinceMs: (symbol: string, fromMs: number) => number = () => 0,
 ): AccountApi {
   const { load, write } = createStore(storage)
+  let barsOf: Parameters<AccountApi['catchUp']>[0] | undefined
 
   function signedIn(doc: Doc): User {
     const user = findUser(doc, doc.session)
@@ -78,6 +80,16 @@ export function createAccountApi(
     ctx.publish()
   }
 
+  // Chưa có mô hình thì quy tắc cần tới nó chưa được xét: không ghi là đã xem, để lần mở sau còn chạy bù.
+  // Không có cụm nào nghĩa là chưa có mô hình.
+  const evaluable = (rule: StoredRule) =>
+    rule.enabled &&
+    (ctx.clusters().length > 0 ||
+      (rule.scope.type !== 'cluster' && !rule.conditions.some(({ metric }) => MODEL_METRICS.has(metric))))
+
+  // Phút mới nhất: không thuộc loạt đóng bù còn phút đóng sau nó.
+  const isLatest = (minuteMs: number) => minuteMs + 2 * MINUTE_MS > Date.now()
+
   /** Đánh giá quy tắc đang bật của mọi tài khoản tới phút `seenMs`; mỗi lô nến theo thứ tự thời gian. */
   function evaluateBars(batches: Iterable<Bar[]>, seenMs: number): void {
     const doc = load()
@@ -85,7 +97,7 @@ export function createAccountApi(
       user,
       fresh: [] as RuleAlert[],
       rules: user.rules
-        .filter((rule) => rule.enabled)
+        .filter(evaluable)
         .map((rule) => ({ rule, symbols: new Set(scopeSymbols(rule.scope, ctx)), fromMs: unseenMs(rule) })),
     }))
     for (const bars of batches)
@@ -102,7 +114,7 @@ export function createAccountApi(
           }
 
     // Khi đóng bù hàng loạt chỉ phút mới nhất ghi mốc đã xem, để không ghi trình duyệt hàng nghìn lần.
-    const latest = seenMs + 2 * MINUTE_MS > Date.now()
+    const latest = isLatest(seenMs)
     let changed = false
     for (const { user, fresh, rules } of users) {
       for (const { rule } of rules) {
@@ -123,6 +135,25 @@ export function createAccountApi(
       // Chạy nền, không có lời gọi nào của người dùng để từ chối.
       console.error(error)
     }
+  }
+
+  /** Đánh giá mọi phút đã đóng mà quy tắc chưa xem. */
+  function evaluateUnseen(source: NonNullable<typeof barsOf>): void {
+    const closedMs = ctx.closedMs()
+    // Chỉ sinh nến cho cặp có quy tắc đang bật còn thiếu, và chỉ từ phút thiếu cũ nhất.
+    const gaps = new Map<string, number>()
+    for (const rule of load().users.flatMap((user) => user.rules)) {
+      const fromMs = unseenMs(rule)
+      if (!evaluable(rule) || fromMs > closedMs) continue
+      for (const symbol of scopeSymbols(rule.scope, ctx))
+        gaps.set(symbol, Math.min(fromMs, gaps.get(symbol) ?? fromMs))
+    }
+    if (!gaps.size) return
+    // Sinh lần lượt từng cặp để không giữ 30 ngày nến của cả 16 cặp cùng lúc.
+    function* batches() {
+      for (const [symbol, fromMs] of gaps) yield source(symbol, fromMs)
+    }
+    evaluateBars(batches(), closedMs)
   }
 
   return {
@@ -237,25 +268,19 @@ export function createAccountApi(
     },
 
     onMinuteClosed(bars) {
-      evaluateBars([bars], bars[0].window_start_ms)
+      const minuteMs = bars[0].window_start_ms
+      // Lần ghi trước lỗi thì mốc đã xem còn ở phía sau: xét riêng phút này sẽ đánh dấu luôn các phút ở giữa,
+      // và lần báo của nó sẽ chặn cooldown của các phút đó.
+      const behind = load().users.some((user) =>
+        user.rules.some((rule) => evaluable(rule) && unseenMs(rule) <= minuteMs - MINUTE_MS))
+      if (!barsOf || !behind) evaluateBars([bars], minuteMs)
+      // shortcut: còn ghi lỗi thì phút nào cũng xét lại từ mốc cũ; hết khi có Backend web.
+      else if (isLatest(minuteMs)) evaluateUnseen(barsOf)
     },
 
-    catchUp(barsOf) {
-      const closedMs = ctx.closedMs()
-      // Chỉ sinh nến cho cặp có quy tắc đang bật còn thiếu, và chỉ từ phút thiếu cũ nhất.
-      const gaps = new Map<string, number>()
-      for (const rule of load().users.flatMap((user) => user.rules)) {
-        const fromMs = unseenMs(rule)
-        if (!rule.enabled || fromMs > closedMs) continue
-        for (const symbol of scopeSymbols(rule.scope, ctx))
-          gaps.set(symbol, Math.min(fromMs, gaps.get(symbol) ?? fromMs))
-      }
-      if (!gaps.size) return
-      // Sinh lần lượt từng cặp để không giữ 30 ngày nến của cả 16 cặp cùng lúc.
-      function* batches() {
-        for (const [symbol, fromMs] of gaps) yield barsOf(symbol, fromMs)
-      }
-      evaluateBars(batches(), closedMs)
+    catchUp(source) {
+      barsOf = source
+      evaluateUnseen(source)
     },
   }
 }
