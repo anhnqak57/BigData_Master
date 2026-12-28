@@ -13,7 +13,7 @@ Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
 
 ## Yêu cầu
 
-- Python 3.11 trở lên, Java 17 (`JAVA_HOME` trỏ tới JDK 17).
+- Python 3.10 trở lên (image Docker dùng 3.10), Java 17 (`JAVA_HOME` trỏ tới JDK 17).
 - Kafka có topic `crypto_trades` (do crawl layer ghi), `crypto_speed_metrics`, `crypto_speed_bars`,
   `crypto_speed_alerts`.
 - MongoDB (dùng chung với batch layer; speed chỉ ghi hai collection trạng thái `speed_bars`, `speed_cooldown`).
@@ -50,6 +50,31 @@ Xem kết quả:
 
 ```bash
 kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed_alerts --from-beginning
+```
+
+### Chạy bằng Docker Compose
+
+Service `speed` trong [compose.yaml](../compose.yaml) dùng chung Kafka và MongoDB với batch layer.
+Image cài sẵn connector Kafka lúc build nên lúc chạy không cần tải từ Maven.
+
+```bash
+docker compose up -d --build speed trades   # trades: crawler đẩy giao dịch thật vào crypto_trades
+docker compose logs -f speed
+```
+
+- Checkpoint nằm ở volume `speed`, lịch sử nến và cooldown ở collection `speed_bars`, `speed_cooldown`
+  của database `crypto`. Xóa volume `speed` thì đặt `STATE_PREFIX` mới cho service.
+- Mô hình đọc từ volume `models` (chỉ đọc) do batch ghi; chưa có mô hình thì speed chỉ cảnh báo theo luật.
+- `SPEED_STARTING_OFFSETS=earliest` cho lần chạy đầu xử lý cả dữ liệu cũ còn trong Kafka.
+- Khi topic `crypto_trades` chưa có, query đầu vào lỗi và Docker khởi động lại speed cho tới khi
+  crawler gửi giao dịch đầu tiên.
+- Thử nhanh không cần crawler: bơm dữ liệu giả lập vào mạng Compose.
+
+```bash
+docker run --rm --network bigdata-lambda_default -v "$PWD/speed_layer:/src/speed_layer:ro" -w /src \
+  python:3.12-slim sh -c 'pip install -q kafka-python==2.2.15 && python -m speed_layer.tools.synthetic_trades --bootstrap kafka:9092'
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 \
+  --topic crypto_speed_alerts --from-beginning
 ```
 
 ## Biến môi trường

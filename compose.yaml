@@ -95,8 +95,31 @@ services:
       crawler: {condition: service_completed_successfully}
       sink: {condition: service_completed_successfully}
       mongo: {condition: service_healthy}
+  speed:
+    build: ./speed_layer
+    image: bigdata-speed:local
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      MONGO_URI: mongodb://mongo:27017
+      ML_MODEL_DIR: /models
+      CHECKPOINT_DIR: /checkpoints
+      STARTING_OFFSETS: ${SPEED_STARTING_OFFSETS:-latest}
+      WHALE_THRESHOLDS: ${WHALE_THRESHOLDS:-}
+    # Checkpoint và trạng thái trong Mongo đi cùng nhau: xóa volume speed thì đổi STATE_PREFIX.
+    volumes: [speed:/checkpoints, models:/models:ro]
+    depends_on:
+      kafka: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9108/metrics',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
 volumes:
   name:
   blocks:
   serving:
   models:
+  speed:
