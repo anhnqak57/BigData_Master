@@ -25,6 +25,21 @@ def create_spark(app_name="speed-layer"):
     return (
         SparkSession.builder.appName(app_name)
         .config("spark.jars.packages", package)
+        # Mặc định 1g của Spark cộng Batch làm máy 8 GB hết RAM; Compose đặt 512m.
+        .config("spark.driver.memory", os.getenv("SPARK_DRIVER_MEMORY", "1g"))
+        # JDK 21 G1 báo OOM giả khi GCLocker giữ quá 2 lần thử cấp phát, dù heap còn trống.
+        .config(
+            "spark.driver.extraJavaOptions",
+            "-XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100",
+        )
+        .config("spark.ui.showConsoleProgress", "false")
+        # Kho trạng thái của Spark UI mặc định giữ 1000 lượt SQL, job và stage. Speed có 4 query
+        # micro-batch mỗi 5 giây nên kho này chiếm hàng trăm MB heap và làm driver 512m hết bộ nhớ.
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.ui.retainedExecutions", "50")
+        .config("spark.ui.retainedJobs", "100")
+        .config("spark.ui.retainedStages", "100")
+        .config("spark.ui.retainedTasks", "1000")
         # Mốc cửa sổ và chuỗi thời gian đầu ra theo UTC, không phụ thuộc múi giờ máy chạy.
         .config("spark.sql.session.timeZone", "UTC")
         # Số partition của state store cố định theo checkpoint; đổi sau khi đã chạy cần xóa checkpoint.

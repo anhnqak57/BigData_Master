@@ -6,17 +6,20 @@ Thiết kế chi tiết: [docs/superpowers/specs/2026-12-18-speed-layer-design.m
 ```text
 Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
                         ├─► metrics_1m, metrics_5m ─► Kafka crypto_speed_metrics
-                        ├─► bars (nến 1m đã chốt) ─► bảng chỉ số mỗi nến ─► Kafka crypto_speed_bars
+                        ├─► bars (nến 1m đã chốt) ─► bảng chỉ số mỗi nến ─► Kafka crypto_speed_bars + Mongo speed_closed_bars
                         │                          └► z-score, hướng, kiểu + mô hình ─┐
-                        └─► whales (lệnh chủ động lớn) ───────────────────────────────┴─► cooldown Mongo ─► Kafka crypto_speed_alerts
+                        └─► whales (lệnh chủ động lớn) ───────────────────────────────┴─► cooldown Mongo ─► Kafka crypto_speed_alerts + Mongo speed_alerts
 ```
 
 ## Yêu cầu
 
-- Python 3.11 trở lên, Java 17 (`JAVA_HOME` trỏ tới JDK 17).
+- Python 3.10 trở lên (image Docker dùng 3.10), Java 17 (`JAVA_HOME` trỏ tới JDK 17).
 - Kafka có topic `crypto_trades` (do crawl layer ghi), `crypto_speed_metrics`, `crypto_speed_bars`,
   `crypto_speed_alerts`.
-- MongoDB (dùng chung với batch layer; speed chỉ ghi hai collection trạng thái `speed_bars`, `speed_cooldown`).
+- MongoDB (dùng chung với batch layer). Speed ghi hai collection trạng thái `speed_bars`, `speed_cooldown`
+  và hai collection đầu ra cho serving layer đọc: `speed_closed_bars` (giống `crypto_speed_bars`,
+  `_id` = `id`) và `speed_alerts` (giống `crypto_speed_alerts`, `_id` = `alert_id`). Chạy lại batch
+  ghi đè đúng document cũ. Index: `(symbol, window_start_ms giảm dần)` và `(symbol, event_time_ms giảm dần)`.
 - Lần chạy đầu Spark tải connector Kafka từ Maven Central, cần mạng.
 
 ```bash
@@ -52,6 +55,31 @@ Xem kết quả:
 kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed_alerts --from-beginning
 ```
 
+### Chạy bằng Docker Compose
+
+Service `speed` trong [compose.yaml](../compose.yaml) dùng chung Kafka và MongoDB với batch layer.
+Image cài sẵn connector Kafka lúc build nên lúc chạy không cần tải từ Maven.
+
+```bash
+docker compose up -d --build speed trades   # trades: crawler đẩy giao dịch thật vào crypto_trades
+docker compose logs -f speed
+```
+
+- Checkpoint nằm ở volume `speed`, lịch sử nến và cooldown ở collection `speed_bars`, `speed_cooldown`
+  của database `crypto`. Xóa volume `speed` thì đặt `STATE_PREFIX` mới cho service.
+- Mô hình đọc từ volume `models` (chỉ đọc) do batch ghi; chưa có mô hình thì speed chỉ cảnh báo theo luật.
+- `SPEED_STARTING_OFFSETS=earliest` cho lần chạy đầu xử lý cả dữ liệu cũ còn trong Kafka.
+- Khi topic `crypto_trades` chưa có, query đầu vào lỗi và Docker khởi động lại speed cho tới khi
+  crawler gửi giao dịch đầu tiên.
+- Thử nhanh không cần crawler: bơm dữ liệu giả lập vào mạng Compose.
+
+```bash
+docker run --rm --network bigdata-lambda_default -v "$PWD/speed_layer:/src/speed_layer:ro" -w /src \
+  python:3.12-slim sh -c 'pip install -q kafka-python==2.2.15 && python -m speed_layer.tools.synthetic_trades --bootstrap kafka:9092'
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 \
+  --topic crypto_speed_alerts --from-beginning
+```
+
 ## Biến môi trường
 
 | Biến | Mặc định | Ý nghĩa |
@@ -64,7 +92,7 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed
 | `STARTING_OFFSETS` | `latest` | `earliest` để xử lý cả dữ liệu cũ; chỉ có tác dụng khi chưa có checkpoint |
 | `MONGO_URI` | `mongodb://localhost:27017` | MongoDB lưu lịch sử nến và cooldown |
 | `MONGO_DB` | `crypto` | Database, cùng database batch layer công bố kết quả |
-| `STATE_PREFIX` | `speed` | Tiền tố collection trạng thái (`<prefix>_bars`, `<prefix>_cooldown`); đổi khi xử lý lại từ đầu hoặc khi nhiều người dùng chung Mongo |
+| `STATE_PREFIX` | `speed` | Tiền tố collection của speed (`<prefix>_bars`, `<prefix>_cooldown`, `<prefix>_closed_bars`, `<prefix>_alerts`); đổi khi xử lý lại từ đầu hoặc khi nhiều người dùng chung Mongo |
 | `CHECKPOINT_DIR` | `./checkpoints/speed_layer` | Thư mục checkpoint; xóa đi thì job chạy lại từ `STARTING_OFFSETS` (nhớ đổi `STATE_PREFIX`) |
 | `TRIGGER_INTERVAL` | `5 seconds` | Chu kỳ micro-batch |
 | `WATERMARK_DELAY` | `10 seconds` | Độ trễ tối đa chấp nhận của giao dịch đến muộn |
@@ -79,6 +107,7 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed
 | `ML_MODEL_DIR` | trống | Thư mục mô hình của batch layer (xem mục Mô hình MLlib); trống thì không chấm điểm |
 | `ML_RELOAD_SECONDS` | `300` | Chu kỳ kiểm tra thư mục mô hình để nạp phiên bản mới |
 | `ML_SCORE_THRESHOLD` | `0.8` | Ngưỡng `anomaly_score` của M1 cho cảnh báo `ML_PUMP_DUMP` |
+| `SPARK_DRIVER_MEMORY` | `1g` | Heap của driver Spark; Compose đặt `512m` (đổi qua `SPEED_DRIVER_MEMORY`) để chạy cùng Batch trên máy 8 GB |
 | `METRICS_PORT` | `9108` | Cổng HTTP phục vụ `/metrics` cho Prometheus (xem mục Giám sát vận hành); `0` để tắt |
 | `SPARK_SHUFFLE_PARTITIONS` | `4` | Số partition state; đổi sau khi đã chạy thì phải xóa checkpoint |
 
