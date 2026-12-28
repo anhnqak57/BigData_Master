@@ -39,6 +39,8 @@ services:
     depends_on: [namenode]
   mongo:
     image: mongo:7
+    # Mặc định WiredTiger lấy tới một nửa RAM; giới hạn để Batch và Speed cùng chạy trên máy 8 GB.
+    command: ["--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1}"]
     volumes: [serving:/data/db]
     healthcheck:
       test: ["CMD","mongosh","--quiet","--eval","db.adminCommand('ping').ok"]
@@ -106,6 +108,8 @@ services:
       STARTING_OFFSETS: ${SPEED_STARTING_OFFSETS:-latest}
       WHALE_THRESHOLDS: ${WHALE_THRESHOLDS:-}
       SPARK_DRIVER_MEMORY: ${SPEED_DRIVER_MEMORY:-512m}
+      # JVM nhiều luồng làm glibc tạo nhiều vùng malloc; giới hạn để RSS bám sát heap.
+      MALLOC_ARENA_MAX: "2"
     # Checkpoint và trạng thái trong Mongo đi cùng nhau: xóa volume speed thì đổi STATE_PREFIX.
     volumes: [speed:/checkpoints, models:/models:ro]
     depends_on:
