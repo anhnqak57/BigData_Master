@@ -26,7 +26,7 @@ Binance gần thời gian thực để:
 
 - Thu thập dữ liệu (crawl layer), batch layer, huấn luyện mô hình, dashboard.
 - Luồng tin tức: chưa có nguồn. Chỉ ghi lại định dạng cần có (mục 9).
-- Ghi trực tiếp vào cơ sở dữ liệu serving (Elasticsearch/MongoDB): nhóm chưa chốt (mục 8).
+- Ghi trực tiếp vào cơ sở dữ liệu serving: từ 2026-12-28 speed ghi thêm vào MongoDB (mục 8).
 
 **Điều cần tránh** (dù chạy được vẫn coi là hỏng)
 
@@ -252,8 +252,9 @@ là `null` khi chưa có mô hình tương ứng hoặc nến chưa đủ lịch
 
 ## 8. Phần còn để mở
 
-- Serving layer chọn Elasticsearch hay MongoDB. Khi chốt, thêm một consumer (hoặc Kafka Connect)
-  đọc hai topic đầu ra và upsert theo `id`/`alert_id`. Speed layer không cần đổi.
+- Đã chốt MongoDB (2026-12-28): speed tự upsert hai đầu ra vào database `crypto`, collection
+  `{STATE_PREFIX}_closed_bars` (`_id` = `id`) và `{STATE_PREFIX}_alerts` (`_id` = `alert_id`), cùng nội dung
+  với hai topic Kafka. Kafka vẫn giữ cho ai cần đọc theo luồng. Hai collection chưa có TTL.
 - Ngưỡng cá voi và z-score cần tinh chỉnh khi có dữ liệu thật dài ngày.
 
 ## 9. Luồng tin tức (chưa làm)

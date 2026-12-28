@@ -6,9 +6,9 @@ Thiết kế chi tiết: [docs/superpowers/specs/2026-12-18-speed-layer-design.m
 ```text
 Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
                         ├─► metrics_1m, metrics_5m ─► Kafka crypto_speed_metrics
-                        ├─► bars (nến 1m đã chốt) ─► bảng chỉ số mỗi nến ─► Kafka crypto_speed_bars
+                        ├─► bars (nến 1m đã chốt) ─► bảng chỉ số mỗi nến ─► Kafka crypto_speed_bars + Mongo speed_closed_bars
                         │                          └► z-score, hướng, kiểu + mô hình ─┐
-                        └─► whales (lệnh chủ động lớn) ───────────────────────────────┴─► cooldown Mongo ─► Kafka crypto_speed_alerts
+                        └─► whales (lệnh chủ động lớn) ───────────────────────────────┴─► cooldown Mongo ─► Kafka crypto_speed_alerts + Mongo speed_alerts
 ```
 
 ## Yêu cầu
@@ -16,7 +16,10 @@ Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
 - Python 3.10 trở lên (image Docker dùng 3.10), Java 17 (`JAVA_HOME` trỏ tới JDK 17).
 - Kafka có topic `crypto_trades` (do crawl layer ghi), `crypto_speed_metrics`, `crypto_speed_bars`,
   `crypto_speed_alerts`.
-- MongoDB (dùng chung với batch layer; speed chỉ ghi hai collection trạng thái `speed_bars`, `speed_cooldown`).
+- MongoDB (dùng chung với batch layer). Speed ghi hai collection trạng thái `speed_bars`, `speed_cooldown`
+  và hai collection đầu ra cho serving layer đọc: `speed_closed_bars` (giống `crypto_speed_bars`,
+  `_id` = `id`) và `speed_alerts` (giống `crypto_speed_alerts`, `_id` = `alert_id`). Chạy lại batch
+  ghi đè đúng document cũ. Index: `(symbol, window_start_ms giảm dần)` và `(symbol, event_time_ms giảm dần)`.
 - Lần chạy đầu Spark tải connector Kafka từ Maven Central, cần mạng.
 
 ```bash
@@ -89,7 +92,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
 | `STARTING_OFFSETS` | `latest` | `earliest` để xử lý cả dữ liệu cũ; chỉ có tác dụng khi chưa có checkpoint |
 | `MONGO_URI` | `mongodb://localhost:27017` | MongoDB lưu lịch sử nến và cooldown |
 | `MONGO_DB` | `crypto` | Database, cùng database batch layer công bố kết quả |
-| `STATE_PREFIX` | `speed` | Tiền tố collection trạng thái (`<prefix>_bars`, `<prefix>_cooldown`); đổi khi xử lý lại từ đầu hoặc khi nhiều người dùng chung Mongo |
+| `STATE_PREFIX` | `speed` | Tiền tố collection của speed (`<prefix>_bars`, `<prefix>_cooldown`, `<prefix>_closed_bars`, `<prefix>_alerts`); đổi khi xử lý lại từ đầu hoặc khi nhiều người dùng chung Mongo |
 | `CHECKPOINT_DIR` | `./checkpoints/speed_layer` | Thư mục checkpoint; xóa đi thì job chạy lại từ `STARTING_OFFSETS` (nhớ đổi `STATE_PREFIX`) |
 | `TRIGGER_INTERVAL` | `5 seconds` | Chu kỳ micro-batch |
 | `WATERMARK_DELAY` | `10 seconds` | Độ trễ tối đa chấp nhận của giao dịch đến muộn |
