@@ -8,7 +8,7 @@ Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
                         ├─► metrics_1m, metrics_5m ─► Kafka crypto_speed_metrics
                         ├─► bars (nến 1m đã chốt) ─► bảng chỉ số mỗi nến ─► Kafka crypto_speed_bars
                         │                          └► z-score, hướng, kiểu + mô hình ─┐
-                        └─► whales (lệnh chủ động lớn) ───────────────────────────────┴─► cooldown Redis ─► Kafka crypto_speed_alerts
+                        └─► whales (lệnh chủ động lớn) ───────────────────────────────┴─► cooldown Mongo ─► Kafka crypto_speed_alerts
 ```
 
 ## Yêu cầu
@@ -16,7 +16,7 @@ Kafka crypto_trades ─► chuẩn hóa, watermark, khử trùng lặp
 - Python 3.11 trở lên, Java 17 (`JAVA_HOME` trỏ tới JDK 17).
 - Kafka có topic `crypto_trades` (do crawl layer ghi), `crypto_speed_metrics`, `crypto_speed_bars`,
   `crypto_speed_alerts`.
-- Redis.
+- MongoDB (dùng chung với batch layer; speed chỉ ghi hai collection trạng thái `speed_bars`, `speed_cooldown`).
 - Lần chạy đầu Spark tải connector Kafka từ Maven Central, cần mạng.
 
 ```bash
@@ -28,7 +28,7 @@ pip install -r speed_layer/requirements.txt
 
 ```bash
 export KAFKA_BOOTSTRAP_SERVERS=localhost:9092
-export REDIS_URL=redis://localhost:6379/0
+export MONGO_URI=mongodb://localhost:27017
 python -m speed_layer
 ```
 
@@ -62,9 +62,10 @@ kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crypto_speed
 | `SPEED_BARS_TOPIC` | `crypto_speed_bars` | Topic bảng chỉ số của mỗi nến 1 phút đã chốt |
 | `SPEED_ALERTS_TOPIC` | `crypto_speed_alerts` | Topic cảnh báo |
 | `STARTING_OFFSETS` | `latest` | `earliest` để xử lý cả dữ liệu cũ; chỉ có tác dụng khi chưa có checkpoint |
-| `REDIS_URL` | `redis://localhost:6379/0` | Redis lưu lịch sử nến và cooldown |
-| `REDIS_KEY_PREFIX` | `speed` | Tiền tố khóa Redis; đổi khi xử lý lại từ đầu hoặc khi nhiều người dùng chung Redis |
-| `CHECKPOINT_DIR` | `./checkpoints/speed_layer` | Thư mục checkpoint; xóa đi thì job chạy lại từ `STARTING_OFFSETS` (nhớ đổi `REDIS_KEY_PREFIX`) |
+| `MONGO_URI` | `mongodb://localhost:27017` | MongoDB lưu lịch sử nến và cooldown |
+| `MONGO_DB` | `crypto` | Database, cùng database batch layer công bố kết quả |
+| `STATE_PREFIX` | `speed` | Tiền tố collection trạng thái (`<prefix>_bars`, `<prefix>_cooldown`); đổi khi xử lý lại từ đầu hoặc khi nhiều người dùng chung Mongo |
+| `CHECKPOINT_DIR` | `./checkpoints/speed_layer` | Thư mục checkpoint; xóa đi thì job chạy lại từ `STARTING_OFFSETS` (nhớ đổi `STATE_PREFIX`) |
 | `TRIGGER_INTERVAL` | `5 seconds` | Chu kỳ micro-batch |
 | `WATERMARK_DELAY` | `10 seconds` | Độ trễ tối đa chấp nhận của giao dịch đến muộn |
 | `SPIKE_HISTORY_BARS` | `60` | Số nến 1 phút gần nhất dùng làm lịch sử |
@@ -215,7 +216,7 @@ tới khi có giao dịch tiếp theo.
 pytest tests/speed_layer -v
 ```
 
-Test cần `redis-server` trong `PATH` (tự khởi động trên cổng ngẫu nhiên) và Java 17.
+Test cần `mongod` trong `PATH` (tự khởi động trên cổng ngẫu nhiên) và Java 17.
 `test_streaming.py` chạy các query trên luồng streaming thật với nguồn file thay cho Kafka.
 
 ## Giới hạn
@@ -226,8 +227,8 @@ Test cần `redis-server` trong `PATH` (tự khởi động trên cổng ngẫu 
 - Giao dịch đến muộn hơn `WATERMARK_DELAY` bị bỏ qua trong chỉ số và cảnh báo.
 - Bản ghi lỗi bị loại mà không đếm: JSON hỏng, thiếu trường, giá/khối lượng không dương hoặc
   `NaN`/`Infinity`, thời điểm khớp ngoài 2017–2100 hoặc đi trước timestamp Kafka hơn 5 phút.
-- Khi xóa checkpoint để xử lý lại, trạng thái Redis cũ (lịch sử nến, cooldown) vẫn còn; dùng
-  `REDIS_KEY_PREFIX` mới để kết quả không bị ảnh hưởng. Redis còn lịch sử nến của bản trước
-  2026-12-26 (định dạng cũ, thiếu số lệnh hoặc giá đóng cửa) cũng phải đổi tiền tố.
+- Khi xóa checkpoint để xử lý lại, trạng thái Mongo cũ (lịch sử nến, cooldown) vẫn còn; dùng
+  `STATE_PREFIX` mới để kết quả không bị ảnh hưởng. Bản trước 2026-12-28 lưu trạng thái trong Redis,
+  không chuyển sang; lịch sử nến tự đầy lại sau `SPIKE_HISTORY_BARS` phút.
 - Cảnh báo được ghi ít nhất một lần (at-least-once); tránh trùng dựa vào `alert_id`.
 - Chưa có luồng tin tức; định dạng cần có ghi trong tài liệu thiết kế.

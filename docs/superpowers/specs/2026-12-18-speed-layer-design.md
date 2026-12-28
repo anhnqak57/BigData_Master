@@ -19,7 +19,7 @@ Binance gần thời gian thực để:
 1. Đọc luồng giao dịch từ Kafka, lọc bản ghi lỗi, chuẩn hóa schema, gắn watermark, khử trùng lặp.
 2. Tổng hợp OHLC, khối lượng, VWAP, tỷ lệ mua chủ động theo cửa sổ 1 phút và 5 phút trượt 1 phút.
 3. Cảnh báo cá voi (ngưỡng giá trị giao dịch) và đột biến giá/khối lượng (z-score so với lịch sử gần).
-4. Lọc cảnh báo lặp bằng Redis (cooldown theo thời gian sự kiện) và ghi chỉ số, cảnh báo ra Kafka.
+4. Lọc cảnh báo lặp bằng MongoDB (cooldown theo thời gian sự kiện) và ghi chỉ số, cảnh báo ra Kafka.
 5. Điểm gắn mô hình Spark MLlib (tùy chọn): có đường dẫn mô hình thì chấm điểm, không có thì bỏ qua.
 
 **Ngoài phạm vi**
@@ -37,11 +37,12 @@ Binance gần thời gian thực để:
 
 ## 3. Ràng buộc
 
-- Công nghệ theo kế hoạch: PySpark Structured Streaming, Spark MLlib, Redis, Kafka.
+- Công nghệ theo kế hoạch: PySpark Structured Streaming, Spark MLlib, Kafka. Trạng thái (lịch sử nến,
+  cooldown) ban đầu đặt ở Redis; từ 2026-12-28 chuyển sang MongoDB để dùng chung kho với batch layer.
 - PySpark 4.3.0 (bản mới nhất), cần Python ≥ 3.11 và Java 17. Kafka connector `org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0`.
 - Đầu vào là topic `crypto_trades` do crawl layer (repo tham khảo `BigDataProcessing_HUST`,
   `crawl_layer/websocket/binance_realtime.py`) ghi ra.
-- Repo nhóm chưa có hạ tầng chung. Mọi địa chỉ Kafka/Redis, tên topic, ngưỡng đặt qua biến môi trường.
+- Repo nhóm chưa có hạ tầng chung. Mọi địa chỉ Kafka/MongoDB, tên topic, ngưỡng đặt qua biến môi trường.
 
 ## 4. Hợp đồng dữ liệu đầu vào
 
@@ -87,7 +88,7 @@ khó nhất. Ba phương án:
 | Phương án | Cách làm | Đánh đổi |
 | --- | --- | --- |
 | A. `transformWithStateInPandas` | Giữ lịch sử nến trong state của Spark theo từng cặp | Thuần Spark, nhưng API mới, cần RocksDB state store, khó kiểm thử và khó đọc với nhóm |
-| **B. Nến đã đóng + `foreachBatch` + lịch sử trong Redis (chọn)** | Query nến 1 phút ở chế độ `append` (chỉ phát khi nến đã chốt), mỗi batch đọc lịch sử từ Redis, tính z-score, ghi nến mới vào lịch sử | Đơn giản, dùng đúng vai trò "state store" của Redis trong kế hoạch, idempotent khi chạy lại batch. Độ trễ cảnh báo đột biến ≈ 1 phút + watermark |
+| **B. Nến đã đóng + `foreachBatch` + lịch sử trong MongoDB (chọn)** | Query nến 1 phút ở chế độ `append` (chỉ phát khi nến đã chốt), mỗi batch đọc lịch sử từ Mongo, tính z-score, ghi nến mới vào lịch sử | Đơn giản, kho trạng thái ngoài Spark, idempotent khi chạy lại batch. Độ trễ cảnh báo đột biến ≈ 1 phút + watermark |
 | C. Tính z-score bằng cửa sổ chồng (chained window aggregation) | Tổng hợp lần hai trên kết quả cửa sổ | Spark hạn chế chuỗi stateful operator; không biểu diễn được "N nến gần nhất" gọn gàng |
 
 Chọn B vì dễ hiểu, dễ kiểm thử từng phần, và lượng dữ liệu đi qua driver nhỏ
@@ -109,13 +110,13 @@ Kafka crypto_trades
       │        → Kafka crypto_speed_metrics (id = symbol|window|start)
       │
       ├──► [Q2 bars]     window 1m, outputMode=append (nến đã chốt)
-      │        → foreachBatch: lịch sử Redis → bảng chỉ số của mỗi nến → Kafka crypto_speed_bars
+      │        → foreachBatch: lịch sử Mongo → bảng chỉ số của mỗi nến → Kafka crypto_speed_bars
       │                        → z-score giá/khối lượng, hướng, kiểu
       │                        → (tùy chọn) mô hình MLlib chấm điểm
-      │                        → cooldown Redis → Kafka crypto_speed_alerts
+      │                        → cooldown Mongo → Kafka crypto_speed_alerts
       │
       └──► [Q3 whales]   gộp lần khớp cùng (symbol, T, m) → lọc ≥ ngưỡng, outputMode=append
-               → foreachBatch: cooldown Redis → Kafka crypto_speed_alerts
+               → foreachBatch: cooldown Mongo → Kafka crypto_speed_alerts
 ```
 
 Bốn query chạy trong cùng một SparkSession, mỗi query có checkpoint riêng: Q1 tách thành
@@ -134,7 +135,7 @@ Chế độ `update` để dashboard thấy nến đang chạy; bản ghi sau gh
 Với mỗi nến 1 phút đã chốt của một cặp, công thức theo chương 8 của đặc tả nghiệp vụ
 (`docs/product/dac-ta-nghiep-vu-v1.0.md`); batch layer dùng cùng công thức:
 
-- Lấy tối đa `SPIKE_HISTORY_BARS` (mặc định 60) nến trước đó trong Redis. "Mức thường" của một
+- Lấy tối đa `SPIKE_HISTORY_BARS` (mặc định 60) nến trước đó trong Mongo. "Mức thường" của một
   đại lượng là trung bình của nó trên các nến này. Cần ít nhất `SPIKE_MIN_HISTORY` (mặc định 20)
   nến mới tính các chỉ số so sánh; chưa đủ thì các chỉ số đó là `null`.
 - `return_pct = (close - close nến liền trước) / close nến liền trước * 100` (đặc tả 8.2; nến đầu tiên của
@@ -150,8 +151,8 @@ Với mỗi nến 1 phút đã chốt của một cặp, công thức theo chư�
     `sell` khi `taker_buy_ratio` ≤ `SPIKE_SELL_RATIO` (0.4) và `return_pct < 0`; còn lại `mixed`;
   - kiểu `kind`: `large_orders` khi `avg_trade_size_ratio` ≥ `trade_count_ratio`, ngược lại `crowd`.
 - `PRICE_SPIKE` khi |`return_z`| ≥ ngưỡng, kèm hướng `up`/`down`.
-- Lịch sử Redis là sorted set `{REDIS_KEY_PREFIX}:bars:{symbol}`, score = mốc mở nến, member là
-  `"{mốc}:{quote_volume}:{trade_count}:{close}:{return_pct}"`. Ghi lại cùng nến không tạo bản trùng.
+- Lịch sử là collection `{STATE_PREFIX}_bars`, mỗi document một nến với khóa duy nhất
+  `(symbol, window_start_ms)` và các trường `quote_volume, trade_count, close, return_pct`. Ghi lại cùng nến không tạo bản trùng.
 - Mỗi batch đọc lịch sử trước nến sớm nhất của batch. Chỉ sau khi xử lý xong mới xóa các nến cũ hơn
   nến cũ nhất đã đọc. Nhờ vậy khi Spark chạy lại batch (ví dụ ghi Kafka lỗi), lịch sử đọc được giống
   hệt lần đầu và kết quả không đổi. Cắt lịch sử theo thứ hạng ngay khi ghi sẽ phá tính chất này.
@@ -171,13 +172,14 @@ mili giây và cùng bên sẽ bị gộp; chấp nhận vì hiếm và vẫn ph
 
 ### 6.4 Cooldown và tính idempotent (bước 4)
 
-- Khóa `{REDIS_KEY_PREFIX}:cooldown:{symbol}:{alert_type}` lưu thời điểm sự kiện của cảnh báo được
-  phát gần nhất; khóa `{REDIS_KEY_PREFIX}:emitted:{alert_id}` đánh dấu cảnh báo đã phát.
-- Một script Lua kiểm tra và ghi nguyên tử: cảnh báo đã từng phát luôn được phát lại (Spark chạy lại
+- Collection `{STATE_PREFIX}_cooldown`: document `cooldown:{symbol}:{alert_type}` lưu thời điểm sự kiện của
+  cảnh báo được phát gần nhất; document `emitted:{alert_id}` đánh dấu cảnh báo đã phát. Cả hai có `expires_at`
+  với TTL index.
+- Một upsert có điều kiện (không khớp thì trùng `_id`, Mongo báo lỗi) kiểm tra và ghi nguyên tử: cảnh báo đã từng phát luôn được phát lại (Spark chạy lại
   batch); ngược lại phát nếu cảnh báo mới cách cảnh báo trước ≥ `ALERT_COOLDOWN_SECONDS` (mặc định 300)
   **theo thời gian sự kiện**. Cảnh báo có thời điểm sớm hơn cảnh báo đã phát bị chặn.
-- Trạng thái Redis gắn với checkpoint: xử lý lại dữ liệu từ đầu với checkpoint mới thì dùng
-  `REDIS_KEY_PREFIX` mới (hoặc xóa khóa cũ), nếu không cooldown cũ sẽ chặn cảnh báo của dữ liệu cũ.
+- Trạng thái Mongo gắn với checkpoint: xử lý lại dữ liệu từ đầu với checkpoint mới thì dùng
+  `STATE_PREFIX` mới (hoặc xóa collection cũ), nếu không cooldown cũ sẽ chặn cảnh báo của dữ liệu cũ.
 - `alert_id` cố định: `WHALE|BTCUSDT|<mã lần khớp đầu tiên>`, `VOLUME_SPIKE|BTCUSDT|<mốc nến>`. Serving layer
   upsert theo `alert_id` nên bản phát lại không thành cảnh báo trùng.
 - Trong một batch, cảnh báo được xử lý theo thứ tự thời gian sự kiện.
@@ -262,7 +264,7 @@ Speed layer sẽ gắn số tin trong N phút trước vào cảnh báo đột b
 
 ## 10. Kiểm thử
 
-- Unit test (pytest): parse và chuẩn hóa, chỉ số cửa sổ (Spark batch), z-score, cooldown (Redis thật chạy cục bộ), chấm điểm mô hình.
-- Kiểm thử đầu-cuối: Kafka và Redis cục bộ, producer giả lập phát dữ liệu có đột biến và cá voi đã biết,
+- Unit test (pytest): parse và chuẩn hóa, chỉ số cửa sổ (Spark batch), z-score, cooldown (mongod thật chạy cục bộ), chấm điểm mô hình.
+- Kiểm thử đầu-cuối: Kafka và MongoDB cục bộ, producer giả lập phát dữ liệu có đột biến và cá voi đã biết,
   kiểm tra nội dung hai topic đầu ra, chạy lại job từ checkpoint để xác nhận không trùng.
 - Chạy với dữ liệu thật: producer WebSocket của crawl layer → Kafka → speed layer trong vài phút.

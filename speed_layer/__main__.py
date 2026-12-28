@@ -5,7 +5,7 @@ import os
 import sys
 
 import pyspark
-import redis
+from pymongo import MongoClient
 from pyspark.errors import StreamingQueryException
 from pyspark.sql import SparkSession
 
@@ -37,8 +37,8 @@ def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s - %(message)s")
     settings = Settings.from_env()
-    redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
-    redis_client.ping()
+    mongo = MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=5000)
+    mongo.admin.command("ping")
 
     metrics = OpsMetrics()
     if settings.metrics_port:
@@ -48,7 +48,7 @@ def main():
     spark = create_spark()
     spark.sparkContext.setLogLevel(os.getenv("SPARK_LOG_LEVEL", "WARN"))
     spark.streams.addListener(ProgressListener(metrics))
-    queries = build_queries(spark, settings, redis_client, metrics)
+    queries = build_queries(spark, settings, mongo[settings.mongo_db], metrics)
     LOG.info("Đã khởi động %s query: %s", len(queries), ", ".join(q.name for q in queries))
     exit_code = 0
     try:
@@ -65,6 +65,7 @@ def main():
                 LOG.error("Query %s lỗi: %s", query.name, query.exception())
             query.stop()
         spark.stop()
+        mongo.close()
     return exit_code
 
 

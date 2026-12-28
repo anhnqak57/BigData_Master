@@ -16,7 +16,7 @@ from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from .alerts import CooldownGate, iso_from_ms, make_alert
-from .anomaly import RedisBarHistory, bar_stats, spike_alerts
+from .anomaly import BarHistory, bar_stats, spike_alerts
 from .ingest import deduplicate, parse_trades
 from .metrics import to_kafka_records, window_metrics
 from .ml import MODEL_FIELDS, ModelScorer
@@ -35,7 +35,7 @@ class BarsProcessor:
 
     Với mỗi nến: tính bảng chỉ số (một bản ghi cho mọi nến, kể cả nến bình thường, ghi đè theo
     id = "{symbol}|{mốc mở nến}"), phát hiện đột biến và chấm điểm mô hình.
-    Lịch sử nến lấy từ Redis trước nến sớm nhất của batch và chỉ những nến cũ hơn phần
+    Lịch sử nến lấy từ Mongo trước nến sớm nhất của batch và chỉ những nến cũ hơn phần
     lịch sử đó mới bị xóa, nên chạy lại cùng batch (ví dụ khi ghi Kafka lỗi) cho cùng kết quả.
     """
 
@@ -181,13 +181,13 @@ def read_trades(spark, settings) -> DataFrame:
     return deduplicate(parse_trades(raw), settings.watermark_delay)
 
 
-def build_queries(spark, settings, redis_client, metrics=None):
+def build_queries(spark, settings, db, metrics=None):
     """Khởi động bốn streaming query và trả về danh sách query."""
     metrics = metrics or OpsMetrics()
     checkpoint = settings.checkpoint_dir.rstrip("/")
     sink = kafka_json_sink(settings, settings.alerts_topic)
     bars_sink = kafka_json_sink(settings, settings.bars_topic)
-    gate = CooldownGate(redis_client, settings.alert_cooldown_seconds, settings.redis_key_prefix)
+    gate = CooldownGate(db, settings.alert_cooldown_seconds, settings.state_prefix)
     scorer = ModelScorer.load(settings.ml_model_dir, settings.ml_score_threshold, settings.ml_reload_seconds)
     trigger = {"processingTime": settings.trigger_interval}
     queries = []
@@ -210,7 +210,7 @@ def build_queries(spark, settings, redis_client, metrics=None):
         bars.writeStream.queryName("bars")
         .foreachBatch(BarsProcessor(
             settings,
-            RedisBarHistory(redis_client, settings.spike_history_bars, settings.redis_key_prefix),
+            BarHistory(db, settings.spike_history_bars, settings.state_prefix),
             gate, scorer, sink, bars_sink, metrics))
         .option("checkpointLocation", f"{checkpoint}/bars")
         .outputMode("append")

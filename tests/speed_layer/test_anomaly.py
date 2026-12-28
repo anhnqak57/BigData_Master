@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from speed_layer.anomaly import BarStats, RedisBarHistory, bar_stats, spike_alerts
+from speed_layer.anomaly import BarStats, BarHistory, bar_stats, spike_alerts
 
 MINUTE = 60_000
 START = 1797387180000
@@ -149,8 +149,8 @@ def test_flat_history_is_skipped():
     assert features["volume_ratio"] == pytest.approx(50.0)
 
 
-def test_history_add_is_idempotent(redis_client):
-    history = RedisBarHistory(redis_client, max_bars=3)
+def test_history_add_is_idempotent(mongo_db):
+    history = BarHistory(mongo_db, max_bars=3)
     bars = _history(5)
 
     for bar in bars:
@@ -166,8 +166,8 @@ def test_history_add_is_idempotent(redis_client):
     assert history.recent("ETHUSDT", before_ms=START + 10 * MINUTE) == []
 
 
-def test_history_trim_before(redis_client):
-    history = RedisBarHistory(redis_client, max_bars=10)
+def test_history_trim_before(mongo_db):
+    history = BarHistory(mongo_db, max_bars=10)
     bars = _history(5)
     for bar in bars:
         history.add("BTCUSDT", bar)
@@ -178,17 +178,8 @@ def test_history_trim_before(redis_client):
         b.window_start_ms for b in bars[2:]]
 
 
-def test_history_skips_members_of_old_format(redis_client):
-    history = RedisBarHistory(redis_client, max_bars=10)
-    redis_client.zadd("speed:bars:BTCUSDT", {f"{START}:6.9:0.05": START,  # bản cũ: không có số lệnh
-                                             f"{START}:1000.0:50:0.05": START})  # bản cũ: không có giá đóng
-    history.add("BTCUSDT", _history(2)[1])
+def test_history_key_prefix(mongo_db):
+    BarHistory(mongo_db, 10, key_prefix="team-a").add("BTCUSDT", _history(1)[0])
 
-    assert [b.window_start_ms for b in history.recent("BTCUSDT", START + 10 * MINUTE)] == [START + MINUTE]
-
-
-def test_history_key_prefix(redis_client):
-    RedisBarHistory(redis_client, 10, key_prefix="team-a").add("BTCUSDT", _history(1)[0])
-
-    assert redis_client.exists("team-a:bars:BTCUSDT") == 1
-    assert RedisBarHistory(redis_client, 10).recent("BTCUSDT", START + MINUTE) == []
+    assert "team-a_bars" in mongo_db.list_collection_names()
+    assert BarHistory(mongo_db, 10).recent("BTCUSDT", START + MINUTE) == []
