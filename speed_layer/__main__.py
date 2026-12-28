@@ -5,7 +5,7 @@ import os
 import sys
 
 import pyspark
-import redis
+from pymongo import MongoClient
 from pyspark.errors import StreamingQueryException
 from pyspark.sql import SparkSession
 
@@ -25,6 +25,21 @@ def create_spark(app_name="speed-layer"):
     return (
         SparkSession.builder.appName(app_name)
         .config("spark.jars.packages", package)
+        # Mặc định 1g của Spark cộng Batch làm máy 8 GB hết RAM; Compose đặt 512m.
+        .config("spark.driver.memory", os.getenv("SPARK_DRIVER_MEMORY", "1g"))
+        # JDK 21 G1 báo OOM giả khi GCLocker giữ quá 2 lần thử cấp phát, dù heap còn trống.
+        .config(
+            "spark.driver.extraJavaOptions",
+            "-XX:+UnlockDiagnosticVMOptions -XX:GCLockerRetryAllocationCount=100",
+        )
+        .config("spark.ui.showConsoleProgress", "false")
+        # Kho trạng thái của Spark UI mặc định giữ 1000 lượt SQL, job và stage. Speed có 4 query
+        # micro-batch mỗi 5 giây nên kho này chiếm hàng trăm MB heap và làm driver 512m hết bộ nhớ.
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.ui.retainedExecutions", "50")
+        .config("spark.ui.retainedJobs", "100")
+        .config("spark.ui.retainedStages", "100")
+        .config("spark.ui.retainedTasks", "1000")
         # Mốc cửa sổ và chuỗi thời gian đầu ra theo UTC, không phụ thuộc múi giờ máy chạy.
         .config("spark.sql.session.timeZone", "UTC")
         # Số partition của state store cố định theo checkpoint; đổi sau khi đã chạy cần xóa checkpoint.
@@ -37,8 +52,8 @@ def main():
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s - %(message)s")
     settings = Settings.from_env()
-    redis_client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
-    redis_client.ping()
+    mongo = MongoClient(settings.mongo_uri, serverSelectionTimeoutMS=5000)
+    mongo.admin.command("ping")
 
     metrics = OpsMetrics()
     if settings.metrics_port:
@@ -48,7 +63,7 @@ def main():
     spark = create_spark()
     spark.sparkContext.setLogLevel(os.getenv("SPARK_LOG_LEVEL", "WARN"))
     spark.streams.addListener(ProgressListener(metrics))
-    queries = build_queries(spark, settings, redis_client, metrics)
+    queries = build_queries(spark, settings, mongo[settings.mongo_db], metrics)
     LOG.info("Đã khởi động %s query: %s", len(queries), ", ".join(q.name for q in queries))
     exit_code = 0
     try:
@@ -65,6 +80,7 @@ def main():
                 LOG.error("Query %s lỗi: %s", query.name, query.exception())
             query.stop()
         spark.stop()
+        mongo.close()
     return exit_code
 
 

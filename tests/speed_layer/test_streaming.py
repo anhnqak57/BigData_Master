@@ -7,7 +7,7 @@ Kiểm tra những hành vi chỉ có ở streaming: watermark quyết định k
 from dataclasses import replace
 
 from speed_layer.alerts import CooldownGate
-from speed_layer.anomaly import RedisBarHistory
+from speed_layer.anomaly import BarHistory
 from speed_layer.config import Settings
 from speed_layer.ingest import deduplicate, parse_trades
 from speed_layer.job import BarsProcessor, WhalesProcessor, whale_orders
@@ -31,7 +31,7 @@ def _write(directory, name, payloads):
     (directory / name).write_text("\n".join(envelope(p) for p in payloads) + "\n")
 
 
-def test_streaming_pipeline_end_to_end(spark, redis_client, tmp_path):
+def test_streaming_pipeline_end_to_end(spark, mongo_db, tmp_path):
     settings = replace(Settings(), whale_default_quote=10_000.0)
     source = tmp_path / "in"
     source.mkdir()
@@ -47,8 +47,8 @@ def test_streaming_pipeline_end_to_end(spark, redis_client, tmp_path):
         return deduplicate(parse_trades(stream), settings.watermark_delay)
 
     sink = ListSink()
-    gate = CooldownGate(redis_client, settings.alert_cooldown_seconds)
-    history = RedisBarHistory(redis_client, settings.spike_history_bars)
+    gate = CooldownGate(mongo_db, settings.alert_cooldown_seconds)
+    history = BarHistory(mongo_db, settings.spike_history_bars)
     queries = [
         window_metrics(trades(), "1 minute", None, "1m").writeStream.format("memory")
         .queryName("stream_metrics_1m").outputMode("update")

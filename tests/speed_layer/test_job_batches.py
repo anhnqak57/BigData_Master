@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from speed_layer.alerts import CooldownGate
-from speed_layer.anomaly import RedisBarHistory
+from speed_layer.anomaly import BarHistory
 from speed_layer.config import Settings
 from speed_layer.ingest import parse_trades
 from speed_layer.job import BarsProcessor, WhalesProcessor, whale_orders
@@ -28,12 +28,12 @@ def _trades(spark, payloads):
     return parse_trades(raw)
 
 
-def test_bars_processor_emits_spike_after_history(spark, redis_client):
+def test_bars_processor_emits_spike_after_history(spark, mongo_db):
     settings = Settings()
     bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
     sink = ListSink()
-    processor = BarsProcessor(settings, RedisBarHistory(redis_client, settings.spike_history_bars),
-                              CooldownGate(redis_client, settings.alert_cooldown_seconds), None, sink)
+    processor = BarsProcessor(settings, BarHistory(mongo_db, settings.spike_history_bars),
+                              CooldownGate(mongo_db, settings.alert_cooldown_seconds), None, sink)
 
     processor(bars, 0)
     first = [a["alert_id"] for a in sink.alerts]
@@ -41,7 +41,7 @@ def test_bars_processor_emits_spike_after_history(spark, redis_client):
 
     assert first == [f"VOLUME_SPIKE|BTCUSDT|{START + 21 * MINUTE_MS}"]
     assert [a["alert_id"] for a in sink.alerts] == first * 2
-    assert len(RedisBarHistory(redis_client, 60).recent("BTCUSDT", START + 30 * MINUTE_MS)) == 22
+    assert len(BarHistory(mongo_db, 60).recent("BTCUSDT", START + 30 * MINUTE_MS)) == 22
 
 
 class BrokenScorer:
@@ -49,12 +49,12 @@ class BrokenScorer:
         raise RuntimeError("mô hình của batch layer không nạp được")
 
 
-def test_bars_processor_keeps_rules_when_scorer_fails(spark, redis_client):
+def test_bars_processor_keeps_rules_when_scorer_fails(spark, mongo_db):
     settings = Settings()
     bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
     alerts, features = ListSink(), ListSink()
-    processor = BarsProcessor(settings, RedisBarHistory(redis_client, settings.spike_history_bars),
-                              CooldownGate(redis_client, settings.alert_cooldown_seconds), BrokenScorer(),
+    processor = BarsProcessor(settings, BarHistory(mongo_db, settings.spike_history_bars),
+                              CooldownGate(mongo_db, settings.alert_cooldown_seconds), BrokenScorer(),
                               alerts, features)
 
     processor(bars, 0)  # không được ném lỗi: mô hình hỏng không làm dừng cảnh báo theo luật
@@ -63,12 +63,12 @@ def test_bars_processor_keeps_rules_when_scorer_fails(spark, redis_client):
     assert len(features.alerts) == 22 and all(r["anomaly_score"] is None for r in features.alerts)
 
 
-def test_bars_processor_emits_features_for_every_closed_bar(spark, redis_client):
+def test_bars_processor_emits_features_for_every_closed_bar(spark, mongo_db):
     settings = Settings()
     bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
     alerts, features = ListSink(), ListSink()
-    processor = BarsProcessor(settings, RedisBarHistory(redis_client, settings.spike_history_bars),
-                              CooldownGate(redis_client, settings.alert_cooldown_seconds), None, alerts,
+    processor = BarsProcessor(settings, BarHistory(mongo_db, settings.spike_history_bars),
+                              CooldownGate(mongo_db, settings.alert_cooldown_seconds), None, alerts,
                               features)
 
     processor(bars, 0)
@@ -92,17 +92,17 @@ def test_bars_processor_emits_features_for_every_closed_bar(spark, redis_client)
         assert spike[name] is None
 
 
-def test_processors_record_ops_metrics(spark, redis_client):
+def test_processors_record_ops_metrics(spark, mongo_db):
     from speed_layer.ops import OpsMetrics
 
     settings = replace(Settings(), whale_default_quote=1000.0)
     metrics = OpsMetrics()
     bars = window_metrics(_trades(spark, _minute_trades(22, spike_minute=21)), "1 minute", None, "1m")
-    BarsProcessor(settings, RedisBarHistory(redis_client, 60), CooldownGate(redis_client, 300), None,
+    BarsProcessor(settings, BarHistory(mongo_db, 60), CooldownGate(mongo_db, 300), None,
                   ListSink(), metrics=metrics)(bars, 0)
     whales = whale_orders(_trades(spark, [trade_payload(trade_id=1, price="100", qty="20", time_ms=START)]),
                           settings)
-    WhalesProcessor(settings, CooldownGate(redis_client, 300), ListSink(), metrics=metrics)(whales, 0)
+    WhalesProcessor(settings, CooldownGate(mongo_db, 300), ListSink(), metrics=metrics)(whales, 0)
 
     text = metrics.render()
     # Mốc mở của nến mới nhất theo cặp, Grafana tính tuổi bằng time() - giá trị - 60.
@@ -113,14 +113,14 @@ def test_processors_record_ops_metrics(spark, redis_client):
     assert 'speed_alert_latency_seconds_count{alert_type="WHALE"} 1' in text
 
 
-def test_bars_processor_uses_history_from_previous_batches(spark, redis_client):
+def test_bars_processor_uses_history_from_previous_batches(spark, mongo_db):
     settings = Settings()
     trades = _trades(spark, _minute_trades(22, spike_minute=21))
     bars = window_metrics(trades, "1 minute", None, "1m")
     cutoff = f"window_start < timestamp_millis({START + 21 * MINUTE_MS})"
     sink = ListSink()
-    processor = BarsProcessor(settings, RedisBarHistory(redis_client, settings.spike_history_bars),
-                              CooldownGate(redis_client, settings.alert_cooldown_seconds), None, sink)
+    processor = BarsProcessor(settings, BarHistory(mongo_db, settings.spike_history_bars),
+                              CooldownGate(mongo_db, settings.alert_cooldown_seconds), None, sink)
 
     processor(bars.where(cutoff), 0)
     processor(bars.where(f"NOT ({cutoff})"), 1)
@@ -142,12 +142,12 @@ class FailOnceSink(ListSink):
         super().__call__(spark, alerts)
 
 
-def test_bars_replay_after_sink_failure_keeps_alert_when_history_full(spark, redis_client):
+def test_bars_replay_after_sink_failure_keeps_alert_when_history_full(spark, mongo_db):
     settings = Settings()
     bars = window_metrics(_trades(spark, _minute_trades(120, spike_minute=65)), "1 minute", None, "1m")
     cutoff = f"window_start < timestamp_millis({START + 60 * MINUTE_MS})"
-    history = RedisBarHistory(redis_client, settings.spike_history_bars)
-    gate = CooldownGate(redis_client, settings.alert_cooldown_seconds)
+    history = BarHistory(mongo_db, settings.spike_history_bars)
+    gate = CooldownGate(mongo_db, settings.alert_cooldown_seconds)
     BarsProcessor(settings, history, gate, None, ListSink())(bars.where(cutoff), 0)
 
     sink = FailOnceSink()
@@ -163,11 +163,11 @@ def test_bars_replay_after_sink_failure_keeps_alert_when_history_full(spark, red
     assert all(a["metrics"]["history_bars"] == 60 for a in sink.alerts)
 
 
-def test_bars_history_is_bounded(spark, redis_client):
+def test_bars_history_is_bounded(spark, mongo_db):
     settings = replace(Settings(), spike_history_bars=20)
     bars = window_metrics(_trades(spark, _minute_trades(60, spike_minute=-1)), "1 minute", None, "1m")
-    history = RedisBarHistory(redis_client, settings.spike_history_bars)
-    processor = BarsProcessor(settings, history, CooldownGate(redis_client, 300), None, ListSink())
+    history = BarHistory(mongo_db, settings.spike_history_bars)
+    processor = BarsProcessor(settings, history, CooldownGate(mongo_db, 300), None, ListSink())
 
     for minute in range(0, 60, 10):
         processor(bars.where(f"window_start >= timestamp_millis({START + minute * MINUTE_MS}) AND "
@@ -175,10 +175,10 @@ def test_bars_history_is_bounded(spark, redis_client):
                   minute)
 
     # Giữ tối đa spike_history_bars nến cần cho batch kế tiếp cộng các nến của batch vừa xử lý.
-    assert redis_client.zcard("speed:bars:BTCUSDT") <= 20 + 10
+    assert mongo_db.speed_bars.count_documents({"symbol": "BTCUSDT"}) <= 20 + 10
 
 
-def test_whales_processor_threshold_and_cooldown(spark, redis_client):
+def test_whales_processor_threshold_and_cooldown(spark, mongo_db):
     settings = replace(Settings(), whale_default_quote=1000.0,
                        whale_thresholds={"ETHUSDT": 5000.0})
     trades = _trades(spark, [
@@ -190,7 +190,7 @@ def test_whales_processor_threshold_and_cooldown(spark, redis_client):
         trade_payload(symbol="ETHUSDT", trade_id=2, price="100", qty="60", time_ms=START + 2000),
     ])
     sink = ListSink()
-    processor = WhalesProcessor(settings, CooldownGate(redis_client, 300), sink)
+    processor = WhalesProcessor(settings, CooldownGate(mongo_db, 300), sink)
 
     processor(whale_orders(trades, settings), 0)
 
@@ -208,7 +208,7 @@ def test_whale_orders_without_custom_thresholds(spark):
     assert [r.first_trade_id for r in whale_orders(trades, settings).collect()] == [1]
 
 
-def test_whale_orders_group_fills_of_one_taker_order(spark, redis_client):
+def test_whale_orders_group_fills_of_one_taker_order(spark, mongo_db):
     # Binance tách một lệnh chủ động thành nhiều lần khớp cùng mili giây, cùng bên chủ động.
     settings = replace(Settings(), whale_default_quote=1000.0)
     trades = _trades(spark, [
@@ -220,7 +220,7 @@ def test_whale_orders_group_fills_of_one_taker_order(spark, redis_client):
     ])
     sink = ListSink()
 
-    WhalesProcessor(settings, CooldownGate(redis_client, 300), sink)(whale_orders(trades, settings), 0)
+    WhalesProcessor(settings, CooldownGate(mongo_db, 300), sink)(whale_orders(trades, settings), 0)
 
     assert len(sink.alerts) == 1
     alert = sink.alerts[0]

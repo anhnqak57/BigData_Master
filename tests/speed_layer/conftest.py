@@ -34,39 +34,37 @@ def _free_port():
 
 
 @pytest.fixture(scope="session")
-def redis_server(tmp_path_factory):
-    binary = shutil.which("redis-server")
+def mongo_server(tmp_path_factory):
+    binary = shutil.which("mongod")
     if binary is None:
-        pytest.skip("cần redis-server để chạy test này")
+        pytest.skip("cần mongod để chạy test này")
     port = _free_port()
-    workdir = tmp_path_factory.mktemp("redis")
+    workdir = tmp_path_factory.mktemp("mongo")
     process = subprocess.Popen(
-        [binary, "--port", str(port), "--save", "", "--appendonly", "no", "--dir", str(workdir)],
+        [binary, "--port", str(port), "--bind_ip", "127.0.0.1", "--dbpath", str(workdir), "--quiet"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    import redis
+    from pymongo import MongoClient
+    from pymongo.errors import PyMongoError
 
-    client = redis.Redis(port=port, decode_responses=True)
-    for _ in range(50):
+    client = MongoClient(host="127.0.0.1", port=port, serverSelectionTimeoutMS=500)
+    for _ in range(100):
         try:
-            client.ping()
+            client.admin.command("ping")
             break
-        except redis.ConnectionError:
+        except PyMongoError:
             time.sleep(0.1)
     else:
         process.kill()
-        pytest.fail("redis-server không khởi động được")
-    yield port
+        pytest.fail("mongod không khởi động được")
+    yield client
+    client.close()
     process.terminate()
     process.wait(timeout=10)
 
 
 @pytest.fixture
-def redis_client(redis_server):
-    import redis
-
-    client = redis.Redis(port=redis_server, decode_responses=True)
-    client.flushdb()
-    yield client
-    client.close()
+def mongo_db(mongo_server):
+    mongo_server.drop_database("speed_test")
+    return mongo_server["speed_test"]

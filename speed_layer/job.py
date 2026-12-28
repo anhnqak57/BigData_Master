@@ -3,7 +3,7 @@
 Bốn query chạy trong cùng SparkSession, mỗi query có checkpoint riêng:
 - metrics_1m, metrics_5m: chỉ số theo cửa sổ, outputMode update, ghi thẳng Kafka.
 - bars: nến 1 phút đã chốt (append) → bảng chỉ số của mỗi nến, phát hiện đột biến,
-  mô hình (tùy chọn) → Kafka bảng chỉ số và cảnh báo.
+  mô hình (tùy chọn) → Kafka và Mongo (<STATE_PREFIX>_closed_bars, <STATE_PREFIX>_alerts).
 - whales: lệnh chủ động (gộp các lần khớp) vượt ngưỡng giá trị → cảnh báo cá voi.
 """
 
@@ -16,12 +16,12 @@ from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from .alerts import CooldownGate, iso_from_ms, make_alert
-from .anomaly import RedisBarHistory, bar_stats, spike_alerts
+from .anomaly import BarHistory, bar_stats, spike_alerts
 from .ingest import deduplicate, parse_trades
 from .metrics import to_kafka_records, window_metrics
 from .ml import MODEL_FIELDS, ModelScorer
 from .ops import OpsMetrics, record_alerts
-from .sinks import kafka_json_sink
+from .sinks import fan_out, kafka_json_sink, mongo_upsert_sink
 
 LOG = logging.getLogger("speed_layer")
 
@@ -35,7 +35,7 @@ class BarsProcessor:
 
     Với mỗi nến: tính bảng chỉ số (một bản ghi cho mọi nến, kể cả nến bình thường, ghi đè theo
     id = "{symbol}|{mốc mở nến}"), phát hiện đột biến và chấm điểm mô hình.
-    Lịch sử nến lấy từ Redis trước nến sớm nhất của batch và chỉ những nến cũ hơn phần
+    Lịch sử nến lấy từ Mongo trước nến sớm nhất của batch và chỉ những nến cũ hơn phần
     lịch sử đó mới bị xóa, nên chạy lại cùng batch (ví dụ khi ghi Kafka lỗi) cho cùng kết quả.
     """
 
@@ -181,13 +181,18 @@ def read_trades(spark, settings) -> DataFrame:
     return deduplicate(parse_trades(raw), settings.watermark_delay)
 
 
-def build_queries(spark, settings, redis_client, metrics=None):
+def build_queries(spark, settings, db, metrics=None):
     """Khởi động bốn streaming query và trả về danh sách query."""
     metrics = metrics or OpsMetrics()
     checkpoint = settings.checkpoint_dir.rstrip("/")
-    sink = kafka_json_sink(settings, settings.alerts_topic)
-    bars_sink = kafka_json_sink(settings, settings.bars_topic)
-    gate = CooldownGate(redis_client, settings.alert_cooldown_seconds, settings.redis_key_prefix)
+    prefix = settings.state_prefix
+    sink = fan_out(
+        kafka_json_sink(settings, settings.alerts_topic),
+        mongo_upsert_sink(db[f"{prefix}_alerts"], "alert_id", [("symbol", 1), ("event_time_ms", -1)]))
+    bars_sink = fan_out(
+        kafka_json_sink(settings, settings.bars_topic),
+        mongo_upsert_sink(db[f"{prefix}_closed_bars"], "id", [("symbol", 1), ("window_start_ms", -1)]))
+    gate = CooldownGate(db, settings.alert_cooldown_seconds, settings.state_prefix)
     scorer = ModelScorer.load(settings.ml_model_dir, settings.ml_score_threshold, settings.ml_reload_seconds)
     trigger = {"processingTime": settings.trigger_interval}
     queries = []
@@ -210,7 +215,7 @@ def build_queries(spark, settings, redis_client, metrics=None):
         bars.writeStream.queryName("bars")
         .foreachBatch(BarsProcessor(
             settings,
-            RedisBarHistory(redis_client, settings.spike_history_bars, settings.redis_key_prefix),
+            BarHistory(db, settings.spike_history_bars, settings.state_prefix),
             gate, scorer, sink, bars_sink, metrics))
         .option("checkpointLocation", f"{checkpoint}/bars")
         .outputMode("append")
