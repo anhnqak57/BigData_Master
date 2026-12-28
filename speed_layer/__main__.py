@@ -25,6 +25,9 @@ def create_spark(app_name="speed-layer"):
     return (
         SparkSession.builder.appName(app_name)
         .config("spark.jars.packages", package)
+        # Heap thật cần khoảng 200 MB với 10 cặp; mặc định 1g của Spark làm Batch bị OOM trên máy 8 GB.
+        .config("spark.driver.memory", os.getenv("SPARK_DRIVER_MEMORY", "1g"))
+        .config("spark.ui.showConsoleProgress", "false")
         # Mốc cửa sổ và chuỗi thời gian đầu ra theo UTC, không phụ thuộc múi giờ máy chạy.
         .config("spark.sql.session.timeZone", "UTC")
         # Số partition của state store cố định theo checkpoint; đổi sau khi đã chạy cần xóa checkpoint.

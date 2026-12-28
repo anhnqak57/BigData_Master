@@ -105,6 +105,7 @@ services:
       CHECKPOINT_DIR: /checkpoints
       STARTING_OFFSETS: ${SPEED_STARTING_OFFSETS:-latest}
       WHALE_THRESHOLDS: ${WHALE_THRESHOLDS:-}
+      SPARK_DRIVER_MEMORY: ${SPEED_DRIVER_MEMORY:-512m}
     # Checkpoint và trạng thái trong Mongo đi cùng nhau: xóa volume speed thì đổi STATE_PREFIX.
     volumes: [speed:/checkpoints, models:/models:ro]
     depends_on:

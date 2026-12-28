@@ -104,6 +104,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-s
 | `ML_MODEL_DIR` | trống | Thư mục mô hình của batch layer (xem mục Mô hình MLlib); trống thì không chấm điểm |
 | `ML_RELOAD_SECONDS` | `300` | Chu kỳ kiểm tra thư mục mô hình để nạp phiên bản mới |
 | `ML_SCORE_THRESHOLD` | `0.8` | Ngưỡng `anomaly_score` của M1 cho cảnh báo `ML_PUMP_DUMP` |
+| `SPARK_DRIVER_MEMORY` | `1g` | Heap của driver Spark; Compose đặt `512m` (đổi qua `SPEED_DRIVER_MEMORY`) để chạy cùng Batch trên máy 8 GB |
 | `METRICS_PORT` | `9108` | Cổng HTTP phục vụ `/metrics` cho Prometheus (xem mục Giám sát vận hành); `0` để tắt |
 | `SPARK_SHUFFLE_PARTITIONS` | `4` | Số partition state; đổi sau khi đã chạy thì phải xóa checkpoint |
 
