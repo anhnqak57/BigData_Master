@@ -6,7 +6,7 @@ dùng đúng các công thức trong file này để số đột biến trên m�
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from .alerts import make_alert
 
@@ -162,50 +162,30 @@ def spike_alerts(bar, history, z_threshold, min_history, buy_ratio=0.6, sell_rat
     return alerts, features
 
 
-class RedisBarHistory:
-    """Lịch sử đặc trưng nến theo từng cặp, lưu trong sorted set speed:bars:{symbol}.
+class BarHistory:
+    """Lịch sử đặc trưng nến theo từng cặp, lưu trong collection {prefix}_bars của MongoDB.
 
-    score là mốc mở nến. add() xóa mọi phần tử cùng mốc trước khi ghi, nên ghi lại
+    Mỗi document là một nến, khóa (symbol, window_start_ms). add() ghi đè theo khóa, nên ghi lại
     cùng một nến (Spark chạy lại batch) không làm lịch sử bị trùng. add() không tự cắt
-    lịch sử: cắt theo thứ hạng ngay khi ghi sẽ xóa các nến mà lần chạy lại của batch
-    còn cần, làm kết quả phát hiện khác lần đầu. Người gọi dùng trim_before() sau khi
-    xử lý xong batch.
+    lịch sử: cắt ngay khi ghi sẽ xóa các nến mà lần chạy lại của batch còn cần, làm kết
+    quả phát hiện khác lần đầu. Người gọi dùng trim_before() sau khi xử lý xong batch.
     """
 
-    def __init__(self, client, max_bars, key_prefix="speed"):
-        self.client = client
+    def __init__(self, db, max_bars, key_prefix="speed"):
         self.max_bars = max_bars
-        self.key_prefix = key_prefix
-
-    def _key(self, symbol):
-        return f"{self.key_prefix}:bars:{symbol}"
+        self.collection = db[f"{key_prefix}_bars"]
+        self.collection.create_index([("symbol", 1), ("window_start_ms", 1)], unique=True)
 
     def recent(self, symbol, before_ms):
         """Trả tối đa max_bars nến có mốc mở < before_ms, theo thứ tự thời gian tăng dần."""
-        members = self.client.zrevrangebyscore(
-            self._key(symbol), f"({before_ms}", "-inf", start=0, num=self.max_bars)
-        bars = []
-        for member in reversed(members):
-            parts = member.split(":")
-            if len(parts) != 5:
-                # Member của bản trước 2026-12-26 (3 hay 4 trường): bỏ qua, lịch sử tự đầy lại
-                # sau max_bars phút thay vì làm job dừng.
-                continue
-            start_ms, quote_volume, trade_count, close, return_pct = parts
-            bars.append(BarStats(int(start_ms), float(quote_volume), int(trade_count), float(close),
-                                 None if return_pct == "None" else float(return_pct)))
-        return bars
+        docs = (self.collection.find({"symbol": symbol, "window_start_ms": {"$lt": before_ms}}, {"_id": 0, "symbol": 0})
+                .sort("window_start_ms", -1).limit(self.max_bars))
+        return [BarStats(**doc) for doc in reversed(list(docs))]
 
     def add(self, symbol, stats):
-        key = self._key(symbol)
-        # repr giữ đủ chữ số để float đọc lại đúng bằng giá trị đã ghi.
-        member = (f"{stats.window_start_ms}:{stats.quote_volume!r}:{stats.trade_count}:"
-                  f"{stats.close!r}:{stats.return_pct!r}")
-        with self.client.pipeline(transaction=True) as pipe:
-            pipe.zremrangebyscore(key, stats.window_start_ms, stats.window_start_ms)
-            pipe.zadd(key, {member: stats.window_start_ms})
-            pipe.execute()
+        key = {"symbol": symbol, "window_start_ms": stats.window_start_ms}
+        self.collection.replace_one(key, {**key, **asdict(stats)}, upsert=True)
 
     def trim_before(self, symbol, start_ms):
         """Xóa các nến có mốc mở < start_ms."""
-        self.client.zremrangebyscore(self._key(symbol), "-inf", f"({start_ms}")
+        self.collection.delete_many({"symbol": symbol, "window_start_ms": {"$lt": start_ms}})

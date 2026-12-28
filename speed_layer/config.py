@@ -19,10 +19,12 @@ class Settings:
     bars_topic: str = "crypto_speed_bars"
     # earliest dùng khi muốn xử lý lại dữ liệu cũ trong Kafka; chỉ áp dụng khi chưa có checkpoint.
     starting_offsets: str = "latest"
-    redis_url: str = "redis://localhost:6379/0"
-    # Lịch sử nến và cooldown trong Redis gắn với checkpoint: xử lý lại từ đầu (checkpoint mới)
-    # hoặc nhiều người dùng chung Redis thì dùng tiền tố khác để trạng thái cũ không ảnh hưởng.
-    redis_key_prefix: str = "speed"
+    mongo_uri: str = "mongodb://localhost:27017"
+    # Database chung với batch layer; speed chỉ ghi các collection có tiền tố state_prefix.
+    mongo_db: str = "crypto"
+    # Lịch sử nến và cooldown trong Mongo gắn với checkpoint: xử lý lại từ đầu (checkpoint mới)
+    # hoặc nhiều người dùng chung Mongo thì dùng tiền tố khác để trạng thái cũ không ảnh hưởng.
+    state_prefix: str = "speed"
     checkpoint_dir: str = "./checkpoints/speed_layer"
     trigger_interval: str = "5 seconds"
     watermark_delay: str = "10 seconds"
@@ -67,8 +69,9 @@ class Settings:
             alerts_topic=_env("SPEED_ALERTS_TOPIC", defaults.alerts_topic),
             bars_topic=_env("SPEED_BARS_TOPIC", defaults.bars_topic),
             starting_offsets=_env("STARTING_OFFSETS", defaults.starting_offsets),
-            redis_url=_env("REDIS_URL", defaults.redis_url),
-            redis_key_prefix=_env("REDIS_KEY_PREFIX", defaults.redis_key_prefix),
+            mongo_uri=_env("MONGO_URI", defaults.mongo_uri),
+            mongo_db=_env("MONGO_DB", defaults.mongo_db),
+            state_prefix=_env("STATE_PREFIX", defaults.state_prefix),
             checkpoint_dir=_env("CHECKPOINT_DIR", defaults.checkpoint_dir),
             trigger_interval=_env("TRIGGER_INTERVAL", defaults.trigger_interval),
             watermark_delay=_env("WATERMARK_DELAY", defaults.watermark_delay),
