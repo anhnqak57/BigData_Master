@@ -39,8 +39,6 @@ services:
     depends_on: [namenode]
   mongo:
     image: mongo:7
-    # Mặc định WiredTiger lấy tới một nửa RAM; giới hạn để Batch và Speed cùng chạy trên máy 8 GB.
-    command: ["--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1}"]
     volumes: [serving:/data/db]
     healthcheck:
       test: ["CMD","mongosh","--quiet","--eval","db.adminCommand('ping').ok"]
