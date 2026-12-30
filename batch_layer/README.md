@@ -4,9 +4,9 @@ Batch đọc hai tháng nến Binance Spot từ HDFS, tính các bảng lịch s
 kết quả vào **MongoDB, database `crypto`**. Backend đọc MongoDB để phục vụ biểu đồ,
 thống kê và tra cứu mô hình. Speed nạp mô hình từ volume dùng chung.
 
-**Trạng thái tích hợp:** Batch là ứng dụng `spark-submit` chạy theo đợt. Repo hiện chưa có
-HTTP server cho các route bên dưới. [API HTTP đề xuất](#api-http-đề-xuất) là hợp đồng
-để đội Serving triển khai. [Truy vấn MongoDB](#truy-vấn-mongodb) dùng được ngay khi đã có dữ liệu.
+**Trạng thái tích hợp:** Batch chạy theo đợt bằng Spark. [Serving](../serving_layer/README.md)
+đã cung cấp API chỉ đọc và dashboard tại http://localhost:8080. Xem [OpenAPI](http://localhost:8080/docs)
+để tra tham số của phiên bản đang chạy. [Truy vấn MongoDB](#truy-vấn-mongodb) dùng để đối chiếu kết quả.
 
 [Danh sách job](#danh-sách-job) · [Dữ liệu cho Serving](#dữ-liệu-cho-serving) · [Cách chạy](#cách-chạy) · [Kiểm thử](#kiểm-thử)
 
@@ -18,11 +18,10 @@ flowchart LR
     B --> V[Volume models] --> SP[Speed]
     B --> MR[model_registry] --> M
     WS[Binance WebSocket] --> T[Trades] --> KT[Kafka crypto_trades] --> SP
-    M -.-> API[Backend Serving dự kiến] -.-> UI[Trình duyệt]
+    M -.-> API[Serving] -.-> UI[Trình duyệt]
 ```
 
-[Compose](../compose.yaml) chạy Crawler, Kafka, HDFS, MongoDB và Batch. [Speed](../speed_layer/README.md)
-đã có mã nguồn riêng, chưa nằm trong Compose này. Batch không cần Redis.
+[Compose](../compose.yaml) chạy Crawler, Kafka, HDFS, MongoDB, Batch, [Speed](../speed_layer/README.md) và Serving. Batch không cần Redis.
 Tham chiếu [đặc tả nghiệp vụ v1.0](../docs/product/dac-ta-nghiep-vu-v1.0.md), đặc biệt mục 5.1, 6.2, 7.3–7.4, 8 và 9.
 
 ## Danh sách job
@@ -94,11 +93,11 @@ trừ `batch_runs` chỉ có index mặc định.
   khử trùng theo cặp và phút. Dùng Batch cho ngày đã chốt, Speed cho phần mới hơn.
   Dữ liệu mô hình và tín hiệu trực tiếp thuộc Speed, không nằm trong `bar_features`.
 
-## API HTTP đề xuất
+## API HTTP cho Serving
 
-Các đường dẫn sau dành cho Backend xây dựng theo mục 7.4. **Chưa có dịch vụ HTTP để gọi thử.**
-Mọi route dùng `GET` với tiền tố `/api/v1`. Đầu ra lấy từ các collection ở trên và bỏ `_id`,
-đường dẫn mô hình cùng thông tin kết nối. API vận hành chỉ dành cho quản trị viên.
+[FastAPI](../serving_layer/api.py) phục vụ các route GET dưới tiền tố `/api/v1`.
+API không trả `_id` và đường dẫn nội bộ của mô hình. Dịch vụ dùng trong mạng cục bộ,
+chưa có phân quyền cho route vận hành. Không mở cổng ra Internet.
 
 ### Quy ước yêu cầu và phản hồi
 
@@ -109,9 +108,9 @@ Mọi route dùng `GET` với tiền tố `/api/v1`. Đầu ra lấy từ các c
   Trang tiếp dùng `from_ms=next_from_ms` bằng mốc mở của dòng đầu chưa trả. Giữ nguyên các bộ lọc còn lại.
 - Chuỗi thời gian trả `{"data": [...], "next_from_ms": null}` khi hết trang. Danh sách khác trả
   `{"data": [...]}`, đối tượng đơn trả `{"data": {...}}`. Ngày giờ BSON chuyển sang ISO 8601 UTC.
-- Trả `200` với mảng rỗng nếu không có kết quả, `400` khi tham số sai, `404` nếu không tìm thấy
-  đối tượng đơn và `503` nếu kho dữ liệu chưa sẵn sàng. Ví dụ lỗi
-  `{"error":{"code":"INVALID_RANGE","message":"from_ms phải nhỏ hơn to_ms"}}`.
+- Trả `200` với mảng rỗng nếu không có kết quả, `400` hoặc `422` khi tham số sai,
+  `404` khi không có đối tượng đơn và `503` khi MongoDB không sẵn sàng.
+  FastAPI trả thông tin lỗi trong trường `detail`.
 
 ### Biểu đồ và lịch sử
 
@@ -215,13 +214,7 @@ wsl -d BigDataDocker -u root -- docker compose logs -f batch
 ```
 
 Trong Linux có Docker Engine và Compose v2, chạy [run-lambda.sh](../run-lambda.sh) từ thư mục gốc.
-Nếu `./crawler/Dockerfile` chưa có trên nhánh đang dùng, script tìm `../BigData_Crawler/crawler`.
-Có thể đặt `CRAWLER_DIR` trỏ đến thư mục `crawler` của nhánh `feat/binance-crawler`.
-Ví dụ sau dành cho bản clone chưa có worktree Crawler.
-
 ```sh
-git fetch origin
-git worktree add --detach ../BigData_Crawler origin/feat/binance-crawler
 bash run-lambda.sh
 ```
 

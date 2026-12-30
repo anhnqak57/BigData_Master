@@ -1,5 +1,6 @@
 // Lịch nhiệt cặp × phút theo z-score, nhóm theo cụm coin của M3 (đặc tả W-MON-01).
 import { cn } from 'cn'
+import type { Snapshot } from '@/lib/feed'
 import { Fragment } from 'react'
 import { useNavigate } from 'react-router'
 import { CLUSTER_VI, num, time } from '@/lib/format'
@@ -42,22 +43,30 @@ function groupSymbols(symbols: string[], clusters: CoinCluster[]): { label: stri
     .filter((group) => group.symbols.length > 0)
 }
 
-export function Heatmap(props: { market: Record<string, Bar[]>; closedMs: number; span: number; clusters: CoinCluster[] }) {
+export function Heatmap(props: { prices?: Snapshot['markets']; market: Record<string, Bar[]>; closedMs: number; span: number; clusters: CoinCluster[] }) {
   const { market, closedMs, span, clusters } = props
   const navigate = useNavigate()
   const minutes = Array.from({ length: span }, (_, i) => closedMs - (span - 1 - i) * MINUTE_MS)
-  const columns = { gridTemplateColumns: `84px repeat(${span}, minmax(0, 1fr))` }
+  const columns = { gridTemplateColumns: `${props.prices ? '180px' : '84px'} repeat(${span}, minmax(0, 1fr))` }
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-[3px] overflow-auto">
       {groupSymbols(Object.keys(market), clusters).map((group) => (
         <Fragment key={group.label ?? 'all'}>
           {group.label && <h3 className="shrink-0 pt-1 text-[11px] text-muted-foreground">{group.label}</h3>}
           {group.symbols.map((symbol) => {
+            const value = props.prices?.find((m) => m.symbol === symbol)
+            const price = value?.prices.at(-1)
             const bars = market[symbol]
             const byMinute = new Map(bars.map((bar) => [bar.window_start_ms, bar]))
             return (
               <div key={symbol} className="grid min-h-4 flex-1 items-stretch gap-[3px]" style={columns}>
-                <span className="self-center font-mono text-[11px] text-muted-foreground">{symbol}</span>
+                <button className="flex items-center justify-between pr-3 font-mono text-xs hover:underline"
+                  onClick={() => navigate('/chart/' + symbol)}>
+                  {symbol}
+                  {value && price != null && <span className={price >= (value.first ?? price) ? 'text-up' : 'text-down'}>
+                    {price.toLocaleString('vi-VN', { maximumFractionDigits: 8 })}
+                  </span>}
+                </button>
                 {minutes.map((minute) => {
                   const bar = byMinute.get(minute)
                   if (!bar) return <span key={minute} className="rounded-[2px] bg-muted/40" />

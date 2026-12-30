@@ -8,7 +8,7 @@ import { VolumeProfileCard } from '@/components/history/VolumeProfileCard'
 import { Card, StateNote } from '@/components/parts'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { feed, useFeed } from '@/lib/feed'
+import { feed, IS_MOCK, useFeed } from '@/lib/feed'
 import { day, DIRECTION_VI, num } from '@/lib/format'
 import { MINUTE_MS, type Direction, type SpikeQuery } from '@/lib/types'
 import { useAsync, type Async } from '@/lib/useAsync'
@@ -68,9 +68,9 @@ function HistoryData({ range, symbol, direction }: { range: string; symbol: stri
       {stats.data && !stats.error && (
         <p className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
           <span className="font-mono text-sm text-foreground">{num(stats.data.total)} đột biến</span>
-          <span>Dữ liệu từ {day(stats.data.data_from_ms)} đến {day(stats.data.data_to_ms)}</span>
+          {stats.data.total > 0 && <span>{IS_MOCK ? 'Dữ liệu từ' : 'Sự kiện từ'} {day(stats.data.data_from_ms)} đến {day(stats.data.data_to_ms)}</span>}
           {/* Trừ một phút vì nến đầu của đúng 30 ngày có thể chưa trọn. */}
-          {stats.data.data_to_ms - stats.data.data_from_ms < 30 * DAY_MS - MINUTE_MS && (
+          {IS_MOCK && stats.data.data_to_ms - stats.data.data_from_ms < 30 * DAY_MS - MINUTE_MS && (
             <span className="text-warning">Đang tích lũy dữ liệu, mới có từ {day(stats.data.data_from_ms)}</span>
           )}
         </p>

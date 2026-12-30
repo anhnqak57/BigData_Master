@@ -1,7 +1,7 @@
 // Thẻ "Mô hình" của W-CHT-01: kết quả trên nến đã đóng gần nhất, kèm chất lượng của từng mô hình (đặc tả 9.2).
 import type { ReactNode } from 'react'
 import { Card, StateNote } from '@/components/parts'
-import { feed } from '@/lib/feed'
+import { feed, IS_MOCK } from '@/lib/feed'
 import { CLUSTER_VI, day, num } from '@/lib/format'
 import { MINUTE_MS, type ModelId, type ModelInfo } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
@@ -20,6 +20,7 @@ function quality({ metrics, baseline_rmse, trained_at_ms }: ModelInfo): string {
 }
 
 function Result({ label, value, model }: { label: string; value: ReactNode; model: ModelInfo | undefined }) {
+  if (!IS_MOCK && (!model || value === '—')) return null
   const rmse = model?.metrics.rmse
   const worse = model != null && model.baseline_rmse !== null && rmse !== undefined && rmse >= model.baseline_rmse
   return (

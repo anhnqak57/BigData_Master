@@ -39,7 +39,7 @@ python -m speed_layer
 mỗi message một giao dịch: payload Binance thô của trade stream (`e, s, t, p, q, T, m`), envelope có
 payload đó trong `payload_json`, hoặc bản ghi của `crawler/binance_crawler.py`
 (`{"type":"trade","symbol":..,"data":{"trade_id","trade_time_ms","price","quantity","buyer_is_maker"}}`).
-Crawl layer hiện mới có công cụ REST ghi file; khi đẩy Kafka chỉ cần giữ một trong ba dạng trên.
+Service `trades` của [Crawler](../crawler/README.md) gửi bản ghi dạng thứ ba qua Kafka.
 Khi chưa có luồng trực tiếp, dùng producer giả lập. Dữ liệu 30 phút có sẵn phút 21 đột biến kiểu đám đông bán
 (`direction=sell`, `kind=crowd`), phút 27 đột biến kiểu lệnh lớn mua (`buy`, `large_orders`),
 giao dịch cá voi và bản ghi gửi trùng:

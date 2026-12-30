@@ -1,4 +1,5 @@
 import { Card, KeyValueRow, StateNote } from '@/components/parts'
+import { IS_MOCK } from '@/lib/feed'
 import { dayTime, num } from '@/lib/format'
 import type { ModelInfo } from '@/lib/types'
 import type { Async } from '@/lib/useAsync'
@@ -16,7 +17,7 @@ export function ModelPanel({ spec, models }: { spec: ModelSpec; models: Async<Mo
   const model = models.data?.find((m) => m.id === spec.id)
   return (
     <Card title={spec.title}>
-      <p className="text-xs text-muted-foreground">{spec.summary}</p>
+      {IS_MOCK && <p className="text-xs text-muted-foreground">{spec.summary}</p>}
       {model ? (
         <Metrics spec={spec} model={model} />
       ) : models.data ? (
@@ -46,7 +47,7 @@ function Metrics({ spec, model }: { spec: ModelSpec; model: ModelInfo }) {
           value={model.baseline_rmse === null ? '—' : num(model.baseline_rmse, 3)}
         />
       )}
-      <KeyValueRow label="Phiên bản" value={model.version} />
+      {IS_MOCK && <KeyValueRow label="Phiên bản" value={model.version} />}
       <p className="border-t pt-2 text-xs text-muted-foreground">{`Huấn luyện ${dayTime(model.trained_at_ms)}`}</p>
       {worse && <p className="pt-2 text-xs text-warning">Mô hình chưa tốt hơn cách đoán đơn giản.</p>}
     </div>

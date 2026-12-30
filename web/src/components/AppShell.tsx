@@ -7,7 +7,7 @@ import { timeSeconds } from '@/lib/format'
 const NAV = [
   { to: '/', label: 'Giám sát' },
   { to: '/chart', label: 'Biểu đồ' },
-  { to: '/rules', label: 'Quy tắc' },
+  IS_MOCK ? { to: '/rules', label: 'Quy tắc' } : { to: '/analytics', label: 'Phân tích' },
   { to: '/history', label: 'Lịch sử' },
   { to: '/models', label: 'Mô hình' },
 ]
@@ -29,7 +29,7 @@ function LiveStatus() {
 }
 
 export function AppShell() {
-  const { status, session } = useFeed()
+  const { status, session, closed_ms } = useFeed()
   return (
     <div className="flex h-dvh min-w-[1280px] flex-col">
       <header className="flex h-12 shrink-0 items-center gap-6 border-b bg-background px-5">
@@ -67,12 +67,15 @@ export function AppShell() {
       </header>
       {status.state === 'offline' && (
         <p className="shrink-0 border-b bg-severity-medium-bg px-5 py-1.5 text-xs text-severity-medium">
-          Mất kết nối trực tiếp{status.last_event_ms ? `, dữ liệu dừng lúc ${timeSeconds(status.last_event_ms)}` : ''}. Màn sẽ tự
-          nối lại và tải bù phần đã lỡ.
+          Mất kết nối trực tiếp{status.last_event_ms ? `, dữ liệu dừng lúc ${timeSeconds(status.last_event_ms)}` : ''}.
         </p>
       )}
       <main className="flex min-h-0 flex-1 flex-col gap-4 p-5">
-        <Outlet />
+        {IS_MOCK || closed_ms ? <Outlet /> : (
+          <p role="status" className="m-auto text-muted-foreground">
+            {status.state === 'error' ? 'Chưa kết nối được máy chủ. Đang thử lại…' : 'Đang kết nối…'}
+          </p>
+        )}
       </main>
     </div>
   )

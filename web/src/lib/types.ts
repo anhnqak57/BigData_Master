@@ -1,5 +1,4 @@
-// Tên trường giữ đúng bản ghi Speed phát ra (speed_layer/README.md, mục "Đầu ra"),
-// để khi có Backend web chỉ phải thay nguồn dữ liệu, không phải đổi màn.
+// Serving chuẩn hóa nến Batch và giao dịch Kafka theo tên trường của Speed.
 
 export type Period = '1m' | '5m' | '15m' | '1h'
 
@@ -69,7 +68,7 @@ export interface Overview {
   /** Chỉ đếm VOLUME_SPIKE, cùng ngày với alerts_today. */
   spikes_today: number
   hottest: { symbol: string; volume_z: number; window_start_ms: number } | null
-  quote_volume_24h: number
+  quote_volume_24h: number | null
   quote_volume_prev_24h: number | null
   whales_1h: number
   whales_prev_1h: number
@@ -78,6 +77,7 @@ export interface Overview {
 export interface Ticker {
   symbol: string
   last: number
+  minutes?: number
   change_pct_24h: number
   high_24h: number
   low_24h: number

@@ -1,7 +1,5 @@
-// Mọi dữ liệu của màn đi qua interface này (đặc tả 7.4: Backend web cấp cho Trình duyệt).
-// Hiện chỉ có nguồn giả lập; khi có Backend web thì thay bằng bản gọi API ở dòng cuối file.
 import { useSyncExternalStore } from 'react'
-import { createMockFeed } from './mock/feed'
+import { createHttpFeed } from './httpFeed'
 import type {
   AccountInfo, Alert, BacktestResult, Bar, ChartSettings, CoinCluster, Direction, FeedStatus, ModelInfo, Overview, Period,
   ReturnDistribution, RuleAlert, RuleDraft, Session, SpikeKind, SpikePage, SpikeQuery, SpikeStats, Ticker, UserRule,
@@ -14,6 +12,8 @@ export interface SymbolMeta {
 }
 
 export interface Snapshot {
+  trades?: { symbol: string; id: number; ts: number; side: string; qty: number; price: number }[]
+  markets?: { symbol: string; prices: number[]; first: number | null; last_ms: number | null }[]
   status: FeedStatus
   /** Cảnh báo mặc định, mới nhất đứng đầu. */
   alerts: Alert[]
@@ -61,10 +61,11 @@ export interface Feed {
   saveChartSettings(symbol: string, settings: ChartSettings): Promise<void>
 }
 
-export const feed: Feed = createMockFeed({ models: !new URLSearchParams(location.search).has('no-models') })
+export const IS_MOCK = import.meta.env.MODE === 'test' || import.meta.env.MODE === 'demo'
 
-/** true khi màn đang chạy bằng dữ liệu giả lập; thanh trên hiện nhãn để không ai nhầm với thị trường thật. */
-export const IS_MOCK = true
+export const feed: Feed = IS_MOCK
+  ? (await import('./mock/feed')).createMockFeed({ models: !new URLSearchParams(location.search).has('no-models') })
+  : createHttpFeed()
 
 export function useFeed(): Snapshot {
   return useSyncExternalStore(feed.subscribe, feed.getSnapshot)

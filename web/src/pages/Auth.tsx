@@ -4,7 +4,7 @@ import mark from '@/assets/mark.svg'
 import { Card, Field } from '@/components/parts'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { feed, useFeed } from '@/lib/feed'
+import { feed, IS_MOCK, useFeed } from '@/lib/feed'
 import { FeedError } from '@/lib/types'
 
 function AuthForm({ register }: { register: boolean }) {
@@ -41,7 +41,6 @@ function AuthForm({ register }: { register: boolean }) {
           <img src={mark} alt="" width={32} height={32} />
           Spikelens
         </h1>
-        <p className="text-xs text-muted-foreground">Phát hiện đột biến khối lượng giao dịch crypto</p>
       </div>
       <Card title={title}>
         <form onSubmit={submit} className="flex flex-col gap-3">
@@ -65,16 +64,16 @@ function AuthForm({ register }: { register: boolean }) {
             {title}
           </Button>
         </form>
-        <p className="text-center text-xs text-muted-foreground">
+        {IS_MOCK && <p className="text-center text-xs text-muted-foreground">
           {register ? 'Đã có tài khoản? ' : 'Chưa có tài khoản? '}
           <Link to={register ? '/login' : '/register'} state={state} className="font-medium text-foreground underline">
             {register ? 'Đăng nhập' : 'Đăng ký'}
           </Link>
-        </p>
+        </p>}
       </Card>
-      <p className="text-center text-xs text-muted-foreground">
+      {IS_MOCK && <p className="text-center text-xs text-muted-foreground">
         Đăng nhập giả lập: tài khoản chỉ nằm trong trình duyệt này. Đừng dùng mật khẩu thật.
-      </p>
+      </p>}
     </div>
   )
 }
