@@ -1,14 +1,17 @@
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router'
 import { AppShell } from '@/components/AppShell'
 import { StateNote } from '@/components/parts'
-import { useFeed } from '@/lib/feed'
+import { IS_MOCK, useFeed } from '@/lib/feed'
+import { Analytics } from '@/pages/Analytics'
 import { Account } from '@/pages/Account'
 import { Login, Register } from '@/pages/Auth'
-import { ChartPage } from '@/pages/Chart'
+import { lazy, Suspense } from 'react'
 import { History } from '@/pages/History'
 import { Models } from '@/pages/Models'
 import { Monitor } from '@/pages/Monitor'
 import { Rules } from '@/pages/Rules'
+
+const ChartPage = lazy(() => import('@/pages/Chart').then((module) => ({ default: module.ChartPage })))
 
 function RequireSession() {
   const { session } = useFeed()
@@ -23,13 +26,13 @@ export default function App() {
       <Routes>
         <Route element={<AppShell />}>
           <Route index element={<Monitor />} />
-          <Route path="chart/:symbol?" element={<ChartPage />} />
+          <Route path="chart/:symbol?" element={<Suspense fallback={<StateNote>Đang tải…</StateNote>}><ChartPage /></Suspense>} />
           <Route path="history" element={<History />} />
           <Route path="models" element={<Models />} />
           <Route path="login" element={<Login />} />
-          <Route path="register" element={<Register />} />
+          {IS_MOCK ? <Route path="register" element={<Register />} /> : <Route path="analytics" element={<Analytics />} />}
           <Route element={<RequireSession />}>
-            <Route path="rules" element={<Rules />} />
+            {IS_MOCK && <Route path="rules" element={<Rules />} />}
             <Route path="account" element={<Account />} />
           </Route>
           <Route path="*" element={<StateNote>Không có trang này.</StateNote>} />

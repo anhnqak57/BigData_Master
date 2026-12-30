@@ -54,7 +54,9 @@ export function alertLabel(alert: Alert): string {
     case 'WHALE':
       return `Cá voi · ${direction}`
     case 'PRICE_SPIKE':
-      return `Biến động giá · ${direction}`
+      return alert.direction === 'mixed' && alert.metrics.return_pct !== 0
+        ? (alert.metrics.return_pct > 0 ? 'Giá tăng' : 'Giá giảm')
+        : `Biến động giá · ${direction}`
     case 'ML_PUMP_DUMP':
       return 'Mô hình: nến bất thường'
   }

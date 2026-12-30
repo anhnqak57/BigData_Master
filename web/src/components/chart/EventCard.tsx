@@ -1,6 +1,6 @@
 // W-CHT-03 Chi tiết sự kiện: chỉ số của nến 1 phút đang được chọn.
 import { Card, KeyValueRow, SeverityBadge, StateNote } from '@/components/parts'
-import { feed } from '@/lib/feed'
+import { feed, IS_MOCK } from '@/lib/feed'
 import { alertDetail, alertLabel, dayTime, DIRECTION_TEXT, num, signedPct } from '@/lib/format'
 import { MINUTE_MS, type Alert, type RuleAlert, type SpikeKind } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
@@ -96,11 +96,11 @@ export function EventCard(props: {
         />
         {props.alert && props.alert.alert_type !== 'VOLUME_SPIKE' && <p className="pb-1.5 text-right text-xs text-muted-foreground">{alertDetail(props.alert)}</p>}
         {unknown?.error && <StateNote onRetry={unknown.reload}>Không tải được lịch sử đột biến.</StateNote>}
-        <KeyValueRow
+        {(IS_MOCK || b.anomaly_score !== null) && <KeyValueRow
           label="Điểm bất thường (M1)"
           // Nến đang chạy hoặc thiếu lịch sử cũng không có điểm, dù đã có mô hình.
           value={b.anomaly_score !== null ? num(b.anomaly_score, 2) : b.closed && b.volume_z !== null ? 'chưa có mô hình' : '—'}
-        />
+        />}
         {props.alert && (
           <div className="flex items-center justify-between border-t py-1.5 text-xs">
             <span className="text-muted-foreground">Mức độ</span>

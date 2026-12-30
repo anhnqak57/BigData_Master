@@ -2,7 +2,7 @@
 import { dispose, init, registerIndicator, registerLocale, type Chart, type KLineData, type OverlayEvent, type Period as KPeriod } from 'klinecharts'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { StateNote } from '@/components/parts'
-import { feed } from '@/lib/feed'
+import { feed, IS_MOCK } from '@/lib/feed'
 import { MINUTE_MS, PERIOD_MINUTES, type Alert, type Bar, type Drawing, type DrawingTool, type Period } from '@/lib/types'
 import { fromOverlay, toOverlay } from './drawings'
 import { forecastPoints } from './layers'
@@ -200,16 +200,20 @@ export function KChart(props: KChartProps) {
           setState('loading')
         }
         const load = generation
-        // Mở một sự kiện cũ hơn trang đầu thì tải đủ tới nến của nó, dư 100 nến làm ngữ cảnh.
+        // Giữ 100 nến sau sự kiện làm ngữ cảnh khi mở từ lịch sử.
         const { focusMs } = latest.current
         const limit =
           type === 'init' && focusMs !== null
             ? Math.max(PAGE, Math.ceil((Date.now() - focusMs) / (PERIOD_MINUTES[toPeriod(period)] * MINUTE_MS)) + 100)
             : PAGE
-        feed.getBars(symbol.ticker, toPeriod(period), { before: timestamp ?? undefined, limit }).then(
+        // Với sự kiện cũ, chỉ lấy cửa sổ quanh sự kiện để giới hạn số nến mỗi yêu cầu.
+        const historic = !IS_MOCK && type === 'init' && focusMs !== null && limit > PAGE
+        const before = historic ? focusMs + 100 * PERIOD_MINUTES[toPeriod(period)] * MINUTE_MS : timestamp ?? undefined
+        const pageSize = IS_MOCK ? limit : PAGE
+        feed.getBars(symbol.ticker, toPeriod(period), { before, limit: pageSize }).then(
           (bars) => {
             if (load !== generation) return
-            callback(bars.map(toKLine), { forward: bars.length === limit, backward: false })
+            callback(bars.map(toKLine), { forward: bars.length === pageSize, backward: false })
             if (type === 'init') {
               setState(bars.length ? 'ready' : 'empty')
               setLoaded((n) => n + 1)

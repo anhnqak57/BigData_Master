@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 import { Card, Caret, SeverityBadge, StateNote } from '@/components/parts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useFeed } from '@/lib/feed'
+import { IS_MOCK, useFeed } from '@/lib/feed'
 import { alertDetail, alertLabel, dayTime, DIRECTION_TEXT } from '@/lib/format'
 import type { Alert, RuleAlert } from '@/lib/types'
 
@@ -74,12 +74,12 @@ export function AlertPanel() {
     ) : null
 
   return (
-    <Tabs defaultValue="all" className="w-[420px] shrink-0">
+    <Tabs defaultValue="all" className="min-h-0 flex-1">
       <Card
         title="Cảnh báo"
         className="flex-1"
         actions={
-          <TabsList>
+          IS_MOCK && <TabsList>
             <TabsTrigger value="all">Tất cả</TabsTrigger>
             <TabsTrigger value="mine">Của tôi</TabsTrigger>
           </TabsList>
@@ -88,7 +88,7 @@ export function AlertPanel() {
         <TabsContent value="all" className="flex min-h-0 flex-col">
           {unavailable ??
             (alerts.length === 0 ? (
-              <StateNote>Chưa có cảnh báo. Cảnh báo xuất hiện sau khi một nến 1 phút đóng và vượt ngưỡng.</StateNote>
+              <StateNote>Chưa có cảnh báo.</StateNote>
             ) : (
               <AlertList>
                 {alerts.slice(0, ALERT_ROWS).map((alert) => (

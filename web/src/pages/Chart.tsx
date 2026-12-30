@@ -14,7 +14,7 @@ import { Caret, StateNote } from '@/components/parts'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { feed, useFeed, type SymbolMeta } from '@/lib/feed'
+import { feed, IS_MOCK, useFeed, type SymbolMeta } from '@/lib/feed'
 import { compactUsdt, num, signedPct } from '@/lib/format'
 import { MINUTE_MS, PERIOD_MINUTES, type Alert, type ChartSettings, type Drawing, type DrawingTool, type Period, type RuleAlert } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
@@ -68,19 +68,19 @@ function useChartSettings(symbol: string, signedIn: boolean) {
   }
 }
 
-function LivePrice({ meta, changePct }: { meta: SymbolMeta; changePct: number | undefined }) {
+function LivePrice({ meta, changePct, span, price }: { meta: SymbolMeta; changePct: number | undefined; span: string; price?: number }) {
   const [last, setLast] = useState<number>()
   useEffect(() => feed.onBar(meta.symbol, '1m', (bar) => setLast(bar.close)), [meta.symbol])
   const tone = changePct === undefined || changePct === 0 ? '' : changePct > 0 ? 'text-up' : 'text-down'
   return (
     <div className="flex items-baseline gap-3">
       <span className={cn('font-mono text-[22px] font-medium', tone)}>
-        {last === undefined ? '—' : num(last, meta.price_precision)}
+        {last === undefined && price === undefined ? '—' : num(last ?? price!, meta.price_precision)}
       </span>
       {changePct !== undefined && (
         <span className={cn('flex items-center gap-1.5 font-mono text-[13px]', tone)}>
           <Caret direction={changePct >= 0 ? 'buy' : 'sell'} />
-          {signedPct(changePct)} · 24h
+          {signedPct(changePct)} · {span}
         </span>
       )}
     </div>
@@ -115,6 +115,9 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
   const [tool, setTool] = useState<DrawingTool | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const ticker = useAsync(() => feed.getTicker(symbol), [symbol, closed_ms])
+
+  const minutes = ticker.data?.minutes
+  const span = minutes && minutes < 1440 ? num(minutes) + ' nến 1m' : '24h'
 
   // Cảnh báo trực tiếp chỉ giữ 48 giờ còn nến có 30 ngày, nên đột biến cũ hơn phải đọc từ lịch sử.
   const history = useAsync(
@@ -155,7 +158,7 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
     const end = selectedMs + MINUTE_MS
     return my_alerts.filter((item) => item.symbol === symbol && item.event_time_ms >= selectedMs && item.event_time_ms < end)
   }, [my_alerts, selectedMs, signedIn, symbol])
-  const models = useAsync(() => feed.getModels(), [closed_ms])
+  const models = useAsync(() => IS_MOCK ? feed.getModels() : Promise.resolve([]), [closed_ms])
 
   const selectCandle = (windowStartMs: number) => {
     // Nến gộp chứa nhiều phút: ưu tiên phút có cảnh báo, không thì lấy phút đầu của nến.
@@ -183,11 +186,11 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
             ))}
           </SelectContent>
         </Select>
-        <LivePrice meta={meta} changePct={ticker.data?.change_pct_24h} />
+        <LivePrice meta={meta} span={span} price={ticker.data?.last} changePct={ticker.data?.change_pct_24h} />
         <div className="flex flex-1 gap-6">
-          <Stat label="Cao 24h" value={ticker.data ? num(ticker.data.high_24h, meta.price_precision) : '—'} />
-          <Stat label="Thấp 24h" value={ticker.data ? num(ticker.data.low_24h, meta.price_precision) : '—'} />
-          <Stat label="KL 24h (USDT)" value={ticker.data ? compactUsdt(ticker.data.quote_volume_24h) : '—'} />
+          <Stat label="Giá cao nhất" value={ticker.data ? num(ticker.data.high_24h, meta.price_precision) : '—'} />
+          <Stat label="Giá thấp nhất" value={ticker.data ? num(ticker.data.low_24h, meta.price_precision) : '—'} />
+          <Stat label="Khối lượng (USDT)" value={ticker.data ? compactUsdt(ticker.data.quote_volume_24h) : '—'} />
         </div>
         <Button variant="secondary" disabled={!settings.ready} onClick={() => setDialogOpen(true)}>
           Chỉ báo
@@ -207,7 +210,7 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
               </TabsList>
             </Tabs>
             <span className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
-              {models.data?.length === 0 ? null : period === '1m' ? (
+              {!IS_MOCK || models.data?.length === 0 ? null : period === '1m' ? (
                 <>
                   <LegendItem color={FORECAST_COLOR} label="Giá dự báo" />
                   <LegendItem color={BAND_COLOR} label="Khối lượng dự kiến" />
@@ -215,10 +218,6 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
               ) : (
                 'Dự báo chỉ có ở khung 1m'
               )}
-            </span>
-            <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
-              <span className="size-1.5 animate-pulse rounded-full bg-warning" />
-              Nến cuối đang chạy, chưa đóng
             </span>
           </header>
           {settings.loadFailed && (
@@ -270,7 +269,7 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
             closedMs={closed_ms}
             history={history.data ? undefined : history}
           />
-          <WhaleCard symbol={symbol} whales={whales} />
+          {(IS_MOCK || whales.length > 0) && <WhaleCard symbol={symbol} whales={whales} />}
         </aside>
       </div>
 
@@ -287,7 +286,7 @@ function ChartView({ meta, focusMs }: { meta: SymbolMeta; focusMs: number | null
 
 export function ChartPage() {
   const username = useFeed().session?.username
-  const { symbol = DEFAULT_SYMBOL } = useParams()
+  const { symbol = feed.symbols()[0]?.symbol ?? DEFAULT_SYMBOL } = useParams()
   const [search] = useSearchParams()
   const meta = feed.symbols().find((item) => item.symbol === symbol)
   const t = Number(search.get('t'))

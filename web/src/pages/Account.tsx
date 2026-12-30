@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Card, Field, KeyValueRow, StateNote } from '@/components/parts'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { feed } from '@/lib/feed'
+import { feed, IS_MOCK } from '@/lib/feed'
 import { day, num } from '@/lib/format'
 import { FeedError } from '@/lib/types'
 import { useAsync } from '@/lib/useAsync'
@@ -17,7 +17,7 @@ function Profile() {
         <div>
           <KeyValueRow label="Tên đăng nhập" value={data.username} divider={false} />
           <KeyValueRow label="Ngày tạo" value={day(data.created_ms)} />
-          <KeyValueRow label="Quy tắc" value={`${num(data.rules_total)} (${num(data.rules_enabled)} đang bật)`} />
+          {IS_MOCK && <KeyValueRow label="Quy tắc" value={`${num(data.rules_total)} (${num(data.rules_enabled)} đang bật)`} />}
           <KeyValueRow label="Bản vẽ" value={num(data.drawings_total)} />
         </div>
       ) : error ? (
@@ -103,7 +103,6 @@ export function Account() {
     <div className="flex min-h-0 flex-col gap-4 overflow-auto">
       <div>
         <h1 className="text-[15px] font-semibold">Tài khoản</h1>
-        <p className="text-xs text-muted-foreground">Quy tắc và bản vẽ trên biểu đồ được lưu theo tài khoản này</p>
       </div>
       <div className="grid grid-cols-[440px_1fr] gap-4">
         <div className="flex flex-col gap-4">

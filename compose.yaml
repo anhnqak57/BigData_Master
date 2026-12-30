@@ -15,6 +15,26 @@ x-crawler: &crawler
   image: bigdata-crawler:local
   environment: *market
 services:
+  serving:
+    build:
+      context: .
+      dockerfile: serving_layer/Dockerfile
+    image: bigdata-serving:local
+    environment:
+      <<: *market
+      MONGO_URI: mongodb://mongo:27017
+      BROKERS: kafka:9092
+    ports:
+      - "127.0.0.1:${SERVING_PORT:-8080}:8080"
+    depends_on:
+      kafka: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/openapi.json',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
   namenode:
     image: apache/hadoop:3.4.1
     hostname: namenode
@@ -70,7 +90,7 @@ services:
     restart: unless-stopped
   crawler:
     <<: *crawler
-    build: ${CRAWLER_DIR:-./crawler}
+    build: ./crawler
     depends_on:
       kafka: {condition: service_healthy}
       namenode: {condition: service_healthy}

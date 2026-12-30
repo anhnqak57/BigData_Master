@@ -31,14 +31,14 @@ const MODELS: ModelSpec[] = [
     id: 'm4a_volume',
     title: 'M4a · Dự báo khối lượng',
     summary: 'Dự báo khối lượng của nến kế tiếp.',
-    metrics: [{ key: 'rmse', label: 'RMSE của mô hình (log khối lượng)', digits: 3 }],
+    metrics: [{ key: 'rmse', label: 'RMSE khối lượng (USDT)', digits: 3 }],
     baseline: 'bằng nến trước',
   },
   {
     id: 'm4b_price',
     title: 'M4b · Dự báo giá',
     summary: 'Dự báo giá đóng cửa sau 15 phút.',
-    metrics: [{ key: 'rmse', label: 'RMSE của mô hình (% giá)', digits: 3 }],
+    metrics: [{ key: 'rmse', label: 'RMSE giá (USDT)', digits: 3 }],
     baseline: 'giá không đổi',
   },
 ]
